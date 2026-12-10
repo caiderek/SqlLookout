@@ -21,7 +21,7 @@ internal static class ServerPage
 
     public static void Map(WebApplication app)
     {
-        app.MapGet("/server/{name}", async (HttpContext ctx, IHistoryStore history, LiveConfig live, SettingsStore store, string name, string? tab, string? range, string? all) =>
+        app.MapGet("/server/{name}", async (HttpContext ctx, IHistoryStore history, LiveConfig live, StatusCache statuses, SettingsStore store, string name, string? tab, string? range, string? all) =>
         {
             var config = live.Current;
             var instance = config.Instances.FirstOrDefault(i => string.Equals(i.Name, name, StringComparison.OrdinalIgnoreCase));
@@ -29,7 +29,7 @@ internal static class ServerPage
                 return SqlLookoutWeb.Show(ctx, Loc.T("Server not found"), NotFound(), status: 404);
 
             var now = DateTime.UtcNow;
-            var status = await StatusReport.BuildAsync(history, config, instance.Name, now, ctx.RequestAborted);
+            var status = await statuses.GetAsync(config, instance.Name, now, ctx.RequestAborted);
             var current = Tabs.Contains(tab, StringComparer.Ordinal) ? tab! : "problems";
             var defaultRange = current == "disks" ? "7d" : "24h";
             var hours = Ranges.FirstOrDefault(r => r.Key == range);

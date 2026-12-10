@@ -342,6 +342,8 @@ async Task<int> WebCoreAsync()
     builder.Logging.AddProvider(new DiagnosticLoggerProvider(diagnostic));
     SqlLookoutWeb.AddServices(builder.Services);
     builder.Services.AddHostedService(sp => new MonitorHostedService(live, history, sp.GetRequiredService<ILogger<MonitorHostedService>>()));
+    // Builds every server's problem list about once a minute, so the dashboard and problem pages open without waiting.
+    builder.Services.AddHostedService(sp => new StatusWarmer(live, sp.GetRequiredService<StatusCache>(), sp.GetRequiredService<ILogger<StatusWarmer>>()));
 
     var app = builder.Build();
     SqlLookoutWeb.Map(app);
@@ -457,6 +459,26 @@ internal sealed class MonitorHostedService(LiveConfig live, IHistoryStore histor
             cfg => AlertSenders.For(cfg.Alerts, () => new NullAlertSender(), message => logger.LogWarning("{Message}", message)),
             message => logger.LogWarning("{Message}", message));
         await monitor.RunAsync(stoppingToken);
+    }
+}
+
+internal sealed class StatusWarmer(LiveConfig live, StatusCache cache, ILogger<StatusWarmer> logger) : BackgroundService
+{
+    private static readonly TimeSpan Every = TimeSpan.FromSeconds(60);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        try { await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken); } catch (OperationCanceledException) { return; }
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            var started = DateTime.UtcNow;
+            try { await cache.RefreshAllAsync(live.Current, started, stoppingToken); }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
+            catch (Exception ex) { logger.LogWarning("Status refresh failed: {Type}: {Message}", ex.GetType().Name, ex.Message); }
+            var wait = Every - (DateTime.UtcNow - started);
+            if (wait < TimeSpan.FromSeconds(5)) wait = TimeSpan.FromSeconds(5);
+            try { await Task.Delay(wait, stoppingToken); } catch (OperationCanceledException) { return; }
+        }
     }
 }
 

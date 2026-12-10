@@ -140,6 +140,8 @@ public sealed partial class WebFixture : IAsyncDisposable
         builder.Services.AddSingleton<IHistoryStore>(History);
         builder.Services.AddSingleton(Live);
         builder.Services.AddSingleton(Diagnostic);
+        // Pages must show what a test just stored, so nothing is kept between requests (StatusCacheTests covers keeping).
+        builder.Services.AddSingleton(new StatusCache(History, TimeSpan.Zero));
         SqlLookoutWeb.AddServices(builder.Services);
         _app = builder.Build();
         _app.Use((ctx, next) =>

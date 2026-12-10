@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using SqlLookout.Core;
 using SqlLookout.Mcp;
 using SqlLookout.Service;
@@ -26,6 +27,8 @@ public static class SqlLookoutWeb
 
     public static void AddServices(IServiceCollection services)
     {
+        // Pages read each server's problems from here instead of re-running every alert rule per visit.
+        services.TryAddSingleton(sp => new StatusCache(sp.GetRequiredService<SqlLookout.Storage.IHistoryStore>()));
         services.AddAntiforgery(o =>
         {
             o.Cookie.Name = "sqllookout.csrf";

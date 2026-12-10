@@ -19,15 +19,15 @@ internal static class DashboardPage
 {
     public static void Map(WebApplication app)
     {
-        app.MapGet("/", async (HttpContext ctx, IHistoryStore history, LiveConfig live) =>
+        app.MapGet("/", async (HttpContext ctx, IHistoryStore history, LiveConfig live, StatusCache statuses) =>
         {
-            var rows = await BuildRows(ctx, history, live.Current, DateTime.UtcNow);
+            var rows = await BuildRows(ctx, history, statuses, live.Current, DateTime.UtcNow);
             return SqlLookoutWeb.Show(ctx, Loc.T("Dashboard"), Render(rows.Rows, rows.Now), refreshSeconds: 60);
         });
 
-        app.MapGet("/problems", async (HttpContext ctx, IHistoryStore history, LiveConfig live, DiagnosticLog diag, string? kind, string? sev) =>
+        app.MapGet("/problems", async (HttpContext ctx, IHistoryStore history, LiveConfig live, StatusCache statuses, DiagnosticLog diag, string? kind, string? sev) =>
         {
-            var rows = await BuildRows(ctx, history, live.Current, DateTime.UtcNow);
+            var rows = await BuildRows(ctx, history, statuses, live.Current, DateTime.UtcNow);
             var mutes = await ServerPage.Mutes(history, ctx.RequestAborted);
             if (diag.Enabled)
             {
@@ -41,12 +41,12 @@ internal static class DashboardPage
         });
     }
 
-    private static async Task<(List<Row> Rows, DateTime Now)> BuildRows(HttpContext ctx, IHistoryStore history, SqlLookoutConfig config, DateTime now)
+    private static async Task<(List<Row> Rows, DateTime Now)> BuildRows(HttpContext ctx, IHistoryStore history, StatusCache statuses, SqlLookoutConfig config, DateTime now)
     {
         var rows = new List<Row>();
         foreach (var instance in config.Instances)
         {
-            var status = await StatusReport.BuildAsync(history, config, instance.Name, now, ctx.RequestAborted);
+            var status = await statuses.GetAsync(config, instance.Name, now, ctx.RequestAborted);
             var cpu = await history.GetSeriesAsync(instance.Name, "cpu_total_percent", null, now.AddHours(-6), ctx.RequestAborted);
             rows.Add((instance, status, cpu));
         }
