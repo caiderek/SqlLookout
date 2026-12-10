@@ -182,6 +182,54 @@ public sealed class LiveQueriesTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task The_hardware_read_returns_real_cpu_and_memory_numbers()
+    {
+        await using var c = await OpenAsync();
+        var hw = await LiveHardware.ReadAsync(c, default);
+        Assert.True(hw.LogicalCpus >= 1);
+        Assert.Equal(Environment.ProcessorCount, hw.LogicalCpus);              // the test server is this machine
+        Assert.InRange(hw.SchedulersOnline, 1, hw.LogicalCpus);
+        Assert.True(hw.TotalMemoryMb > 512);
+        Assert.InRange(hw.AvailableMemoryMb, 0, hw.TotalMemoryMb);
+        Assert.True(hw.SqlMemoryUsedMb > 0);
+        Assert.True(hw.MaxServerMemoryMb > 0);
+        Assert.False(string.IsNullOrEmpty(hw.Edition));
+        Assert.True(hw.StartedServerTime < hw.ServerNow);
+        var server = await ServerInfo.ReadAsync(c);
+        Assert.Equal(LiveHardware.HasSocketColumns(server), hw.Sockets is not null);
+    }
+
+    [Fact]
+    public void Socket_columns_are_only_asked_for_from_2016_sp2()
+    {
+        Assert.Contains("NULL, NULL, NULL", LiveHardware.Sql(new ServerInfo(10, 50, 6000, 3)));
+        Assert.Contains("NULL, NULL, NULL", LiveHardware.Sql(new ServerInfo(13, 0, 4001, 3)));
+        Assert.Contains("i.socket_count", LiveHardware.Sql(new ServerInfo(13, 0, 5026, 3)));
+        Assert.Contains("i.socket_count", LiveHardware.Sql(new ServerInfo(16, 0, 1000, 3)));
+    }
+
+    [Fact]
+    public async Task The_hardware_tab_shows_cpu_and_memory_and_does_not_refresh_itself()
+    {
+        await _web.SignInAsAdminAsync();
+        await AddServerAsync("local", "localhost");
+
+        var page = await _web.GetAsync("/server/local?tab=hardware");
+
+        Assert.Equal(HttpStatusCode.OK, page.Status);
+        Assert.Contains("Logical CPUs", page.Body);
+        Assert.Contains("Physical memory", page.Body);
+        Assert.Contains("Max server memory", page.Body);
+        Assert.DoesNotContain("http-equiv=\"refresh\"", page.Body);
+        Assert.Contains("tab=hardware", (await _web.GetAsync("/server/local?tab=problems")).Body);
+
+        await AddServerAsync("down", "localhost,1");
+        var down = await _web.GetAsync("/server/down?tab=hardware");
+        Assert.Equal(HttpStatusCode.OK, down.Status);
+        Assert.Contains("notice bad", down.Body);
+    }
+
+    [Fact]
     public async Task The_queries_tab_needs_a_signed_in_user_and_reports_an_unreachable_server_without_leaking_details()
     {
         var anonymous = await _web.GetAsync("/server/local?tab=queries");

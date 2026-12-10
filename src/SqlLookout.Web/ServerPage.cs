@@ -14,7 +14,7 @@ namespace SqlLookout.Web;
 /// <summary>One server on its own page, split into tabs so no tab is long: problems, databases, disks, jobs, performance, queries.</summary>
 internal static class ServerPage
 {
-    internal static readonly string[] Tabs = ["problems", "databases", "disks", "jobs", "performance", "queries"];
+    internal static readonly string[] Tabs = ["problems", "databases", "disks", "jobs", "performance", "hardware", "queries"];
 
     // Range name -> hours. The first entry is the default for the performance tab, "7d" for the disks tab.
     internal static readonly (string Key, int Hours)[] Ranges = [("6h", 6), ("24h", 24), ("7d", 168), ("30d", 720)];
@@ -44,10 +44,11 @@ internal static class ServerPage
                 "disks" => await DisksAsync(history, instance.Name, status, hours, now, ctx.RequestAborted),
                 "jobs" => Jobs(status, all == "1", instance.Name),
                 "queries" => await QueriesAsync(store, instance.Name, ctx.RequestAborted),
+                "hardware" => await HardwareAsync(store, instance.Name, ctx.RequestAborted),
                 "performance" => await PerformanceAsync(history, instance.Name, hours, now, config.ThresholdsFor(instance.Name), ctx.RequestAborted),
                 _ => Problems(ctx, instance, status, await Mutes(history, ctx.RequestAborted), now),
             });
-            return SqlLookoutWeb.Show(ctx, instance.Name, body.ToString(), refreshSeconds: current == "queries" ? 0 : 60);
+            return SqlLookoutWeb.Show(ctx, instance.Name, body.ToString(), refreshSeconds: current is "queries" or "hardware" ? 0 : 60);
         });
     }
 
@@ -79,6 +80,7 @@ internal static class ServerPage
             "disks" => Loc.T("Disks"),
             "jobs" => Loc.T("SQL Agent jobs"),
             "queries" => Loc.T("Queries"),
+            "hardware" => Loc.T("Hardware"),
             _ => Loc.T("Performance"),
         };
         var sb = new StringBuilder("<nav class=\"tabs\">");
@@ -95,6 +97,56 @@ internal static class ServerPage
             sb.Append($"""<a href="{Link(name, tab)}"{(tab == current ? " class=\"on\"" : "")}>{H.E(Label(tab))}{badge}</a>""");
         }
         return sb.Append("</nav>").ToString();
+    }
+
+    // ---------------------------------------------------------------- hardware
+
+    /// <summary>CPU, memory and the memory settings, read live when the tab is opened (they rarely change, so no refresh).</summary>
+    private static async Task<string> HardwareAsync(SettingsStore store, string name, CancellationToken ct)
+    {
+        var (hw, error) = await LiveConnection.RunAsync(store, name, LiveHardware.ReadAsync, ct);
+        if (error is not null || hw is null) return $"""<p class="notice bad">{H.E(error ?? Loc.T("Could not connect."))}</p>""";
+
+        var rows = new List<(string Label, string Value)>();
+        void Row(string label, string value) => rows.Add((label, value));
+
+        Row(Loc.T("Machine name"), H.E(hw.MachineName));
+        Row(Loc.T("SQL Server"), H.E($"{hw.Edition} {hw.Version} {hw.Level}".Trim()));
+        Row(Loc.T("Logical CPUs"), hw.LogicalCpus.ToString(CultureInfo.InvariantCulture));
+        if (hw.Sockets is { } sockets && hw.CoresPerSocket is { } cores)
+            Row(Loc.T("Physical CPUs"), H.E(Loc.T("{0} socket(s) × {1} core(s)", sockets, cores)));
+        if (hw.NumaNodes is { } numa)
+            Row(Loc.T("NUMA nodes"), numa.ToString(CultureInfo.InvariantCulture));
+        var used = hw.SchedulersOnline.ToString(CultureInfo.InvariantCulture);
+        Row(Loc.T("CPUs SQL Server can use"), hw.SchedulersOnline < hw.LogicalCpus
+            ? H.E(used) + " " + DashboardPage.Badge("warn", Loc.T("fewer than the machine has (edition limit, licence or affinity)"))
+            : H.E(used));
+        Row(Loc.T("Max degree of parallelism"), H.E(hw.MaxDop == 0 ? Loc.T("0 (all CPUs)") : hw.MaxDop.ToString(CultureInfo.InvariantCulture)));
+
+        var freePct = hw.TotalMemoryMb > 0 ? hw.AvailableMemoryMb / hw.TotalMemoryMb * 100 : 0;
+        Row(Loc.T("Physical memory"), H.E(Fmt.Mb(hw.TotalMemoryMb)));
+        Row(Loc.T("Available memory"), H.E(Loc.T("{0} ({1:0}% free)", Fmt.Mb(hw.AvailableMemoryMb), freePct)) + " <span class=\"muted small\">" + H.E(hw.MemoryState) + "</span>");
+        Row(Loc.T("Memory SQL Server is using"), H.E(Fmt.Mb(hw.SqlMemoryUsedMb)));
+        string maxMem;
+        if (hw.MaxMemoryUnlimited)
+            maxMem = H.E(Loc.T("No limit (default)")) + " " + DashboardPage.Badge("warn", Loc.T("SQL Server can take nearly all of the machine's memory"));
+        else if (hw.TotalMemoryMb > 0 && hw.MaxServerMemoryMb > hw.TotalMemoryMb)
+            maxMem = H.E(Fmt.Mb(hw.MaxServerMemoryMb)) + " " + DashboardPage.Badge("warn", Loc.T("more than the machine has"));
+        else
+            maxMem = H.E(Fmt.Mb(hw.MaxServerMemoryMb));
+        Row(Loc.T("Max server memory"), maxMem);
+        Row(Loc.T("Min server memory"), H.E(Fmt.Mb(hw.MinServerMemoryMb)));
+
+        var up = hw.ServerNow - hw.StartedServerTime;
+        Row(Loc.T("SQL Server started"), H.E(hw.StartedServerTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))
+            + " <span class=\"muted small\">" + H.E(Loc.T("up {0}", Fmt.Age(Math.Max(0, up.TotalMinutes)))) + "</span>");
+
+        var sb = new StringBuilder();
+        sb.Append($"""<p class="small"><a href="{Link(name, "hardware")}">{H.E(Loc.T("Refresh"))}</a> <span class="muted">{H.E(Loc.T("Read just now from the server. Times are the server's own clock."))}</span></p>""");
+        sb.Append("<div class=\"card tablewrap\"><table><tbody>");
+        foreach (var (label, value) in rows)
+            sb.Append("<tr><th>" + H.E(label) + "</th><td>" + value + "</td></tr>");
+        return sb.Append("</tbody></table></div>").ToString();
     }
 
     // ---------------------------------------------------------------- queries
