@@ -81,7 +81,9 @@ sqllookout.exe install --store-connection-file C:\temp\store.txt
 之後可以刪掉明文檔案。如果不裝成服務、而是開著視窗執行,改用 `sqllookout.exe web --store-connection-file <檔案>`,效果相同;
 `reset-password` 和 `mcp` 也接受同一個選項。資料表會在第一次啟動時建在該資料庫裡。
 
-* **不會搬移舊資料。** 切換時不會複製 SQLite 檔案裡已有的內容:新資料庫是空的,所以要重新加入伺服器和管理員,歷史從那天重新開始。舊檔案原地保留。
+* **搬移現有資料。** 先停掉 SqlLookout,在同一台電腦執行
+  `sqllookout.exe copy-to-sqlserver --store-connection-file <檔案> [--data <資料夾>]`。它會把 SQLite 檔案裡的伺服器、帳號、設定和歷史
+  複製到該資料庫(不存在會自動建立,但必須是空的),整個過程在一個交易裡完成,SQLite 檔案只讀不改。之後照上面用 `--store-connection-file` 啟動。
 * **一個資料庫只給一個 SqlLookout。** 兩個程式寫入同一個資料庫,每個警示都會發兩次。儲存的 SQL 密碼是用當初那台機器的金鑰加密的,
   服務搬到另一台電腦後要重新輸入。
 * **放哪裡。** 最好用不在被監控名單內的伺服器,否則那台伺服器出事時,歷史資料也一起消失。

@@ -25,6 +25,11 @@ const string Usage = """
                             set a new sign-in password when the old one is forgotten (asks for it; or pipe it in on stdin);
                             signs everyone out. Run it on the machine that holds the data folder.
 
+    sqllookout copy-to-sqlserver --store-connection-file <file> [--data <folder>]
+                            copy the settings and history from the SQLite file in the data folder into an empty SQL Server
+                            database (created if missing), then start with --store-connection-file. Stop SqlLookout first;
+                            run it on the same machine, so the saved passwords can still be read.
+
     sqllookout setup        opens a setup wizard in your browser (install, upgrade or uninstall the Windows service); no options.
                             Windows asks for administrator permission when you press the button, not before.
 
@@ -117,6 +122,55 @@ if (command == "reset-password")
         Console.Error.WriteLine();
         return buffer.ToString();
     }, typed, Console.Out, Console.Error);
+}
+
+if (command == "copy-to-sqlserver")
+{
+    if (OptionError(["--data", "--store-connection-file"]) is { } copyOptionError)
+    {
+        Console.Error.WriteLine(copyOptionError);
+        Console.Error.WriteLine(Usage);
+        return 2;
+    }
+    var copyProtector = new DpapiSecretProtector();
+    string? copyTarget;
+    try
+    {
+        copyTarget = StoreConnectionString(copyProtector);
+    }
+    catch (InvalidDataException ex)
+    {
+        Console.Error.WriteLine(ex.Message);
+        return 2;
+    }
+    if (copyTarget is null)
+    {
+        Console.Error.WriteLine("Pass --store-connection-file <file> with the SQL Server database to copy into.");
+        return 2;
+    }
+    var copySource = Path.Combine(Path.GetFullPath(Option("--data") ?? "data", AppContext.BaseDirectory), "sqllookout.db");
+    if (!File.Exists(copySource))
+    {
+        Console.Error.WriteLine($"No data file at {copySource}. Pass --data <folder> with the folder that holds sqllookout.db.");
+        return 2;
+    }
+    if ((await new WindowsSetupHost().CheckStoreAsync(copyTarget, create: true)).Failure is { } unusable)
+    {
+        Console.Error.WriteLine(unusable);
+        return 1;
+    }
+    Console.WriteLine($"Copying {copySource} into SQL Server. Stop SqlLookout first, so nothing changes while it copies.");
+    try
+    {
+        var copied = await StoreCopier.CopyAsync(copySource, copyTarget, copyProtector, Console.WriteLine);
+        Console.WriteLine($"Done: {copied.Sum(t => t.Rows):N0} rows copied. Start SqlLookout with the same --data folder and --store-connection-file {Option("--store-connection-file")}.");
+        return 0;
+    }
+    catch (Exception ex) when (ex is InvalidOperationException or Microsoft.Data.SqlClient.SqlException or Microsoft.Data.Sqlite.SqliteException)
+    {
+        Console.Error.WriteLine($"Nothing was copied: {ex.Message}");
+        return 1;
+    }
 }
 
 if (command is "install" or "upgrade" or "uninstall")

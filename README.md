@@ -92,8 +92,10 @@ connection string protected with Windows DPAPI in the data folder; you can delet
 `install`, `sqllookout.exe web --store-connection-file <file>` does the same for a window you keep open, and
 `reset-password` and `mcp` take the same option. The tables are created in that database the first time it starts.
 
-* **Not moved over.** Switching does not copy what is already in the SQLite file: the new database starts empty, so you
-  add the servers and the administrator again and the history begins from that day. The old file stays where it is.
+* **Moving an existing install over.** Stop SqlLookout, then run
+  `sqllookout.exe copy-to-sqlserver --store-connection-file <file> [--data <folder>]` on the same machine. It copies the
+  servers, accounts, settings and history from the SQLite file into the database (created if missing; it must be empty),
+  in one transaction, and only reads the SQLite file. Then start with `--store-connection-file` as above.
 * **One SqlLookout per database.** Two programs writing into the same database would raise every alert twice. The saved
   SQL passwords are encrypted for the machine that saved them, so moving the service to another computer means entering
   them again.
