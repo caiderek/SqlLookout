@@ -1,4 +1,4 @@
-using System.Data;
+﻿using System.Data;
 using System.Globalization;
 using Microsoft.Data.SqlClient;
 using Microsoft.Data.Sqlite;
@@ -13,20 +13,25 @@ namespace SqlLookout.Service;
 /// </summary>
 public static class StoreCopier
 {
-    /// <summary>The tables in copy order (Samples refer to Runs) and, for tables keyed by text, the key columns.</summary>
+    /// <summary>
+    /// The tables in copy order and, for tables with a unique key, the key columns. The small and keyed tables go first
+    /// and the history last (Samples refer to Runs), so a problem shows within minutes, not after hours of history.
+    /// </summary>
     private static readonly (string Table, string[] Key)[] Tables =
     [
         ("Users", ["UserName"]),
         ("Instances", ["Name"]),
         ("Settings", ["Key"]),
         ("ApiKeys", []),
-        ("Runs", []),
-        ("Samples", []),
         ("SampleKeys", ["Instance", "Collector", "Metric", "Subject", "HasSubject"]),
         ("Alerts", ["Key"]),
-        ("AlertLog", []),
         ("State", ["Key"]),
+        ("AlertLog", []),
+        ("Runs", []),
+        ("Samples", []),
     ];
+
+    private const long ProgressEvery = 1_000_000;
 
     private const int BatchRows = 10_000;
 
@@ -62,7 +67,7 @@ public static class StoreCopier
         await using var transaction = (SqlTransaction)await target.BeginTransactionAsync(ct);
         foreach (var (table, key) in Tables)
         {
-            var rows = await CopyTableAsync(source, target, transaction, table, key, ct);
+            var rows = await CopyTableAsync(source, target, transaction, table, key, progress, ct);
             counts.Add(new TableCount(table, rows));
             progress?.Invoke($"{table}: {rows:N0} rows");
         }
@@ -73,7 +78,7 @@ public static class StoreCopier
     private sealed record TargetColumn(string Name, string Type, int MaxLength);
 
     private static async Task<long> CopyTableAsync(SqliteConnection source, SqlConnection target, SqlTransaction transaction,
-        string table, string[] key, CancellationToken ct)
+        string table, string[] key, Action<string>? progress, CancellationToken ct)
     {
         var sourceColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         await using (var info = source.CreateCommand())
@@ -107,20 +112,34 @@ public static class StoreCopier
 
         var batch = new DataTable();
         foreach (var column in columns) batch.Columns.Add(column.Name, ClrType(column.Type));
-        var keyIndexes = key.Select(k => columns.FindIndex(c => c.Name.Equals(k, StringComparison.OrdinalIgnoreCase))).ToArray();
-        // SQL Server compares these keys without regard to case, and a text longer than its column is cut the same way
-        // the SQL Server store cuts it; either can make two SQLite rows one. The first one is kept.
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        using var bulk = new SqlBulkCopy(target, (hasIdentity ? SqlBulkCopyOptions.KeepIdentity : 0) | SqlBulkCopyOptions.CheckConstraints, transaction)
+        var columnList = string.Join(", ", columns.Select(c => $"[{c.Name}]"));
+        // SQLite keys are exact, while SQL Server ignores case, trailing spaces and (in the Chinese collations) full or
+        // half width, and a text longer than its column is cut; any of these can make two SQLite rows one key. Keyed
+        // rows therefore go to a staging table with the target's own column types and collations first, and SQL Server
+        // itself keeps the first row of each key. (The UNION ALL leaves out an identity, so the order column can be one.)
+        var keyed = key.Length > 0 && key.All(k => columns.Any(c => c.Name.Equals(k, StringComparison.OrdinalIgnoreCase)));
+        if (keyed)
         {
-            DestinationTableName = $"[{table}]",
+            await using var stage = target.CreateCommand();
+            stage.Transaction = transaction;
+            stage.CommandText = $"""
+                IF OBJECT_ID('tempdb..#stage') IS NOT NULL DROP TABLE #stage;
+                SELECT TOP 0 {columnList} INTO #stage FROM [{table}] UNION ALL SELECT TOP 0 {columnList} FROM [{table}];
+                ALTER TABLE #stage ADD [__Order] BIGINT IDENTITY(1, 1) NOT NULL;
+                """;
+            await stage.ExecuteNonQueryAsync(ct);
+        }
+
+        using var bulk = new SqlBulkCopy(target,
+            (hasIdentity && !keyed ? SqlBulkCopyOptions.KeepIdentity : 0) | SqlBulkCopyOptions.CheckConstraints, transaction)
+        {
+            DestinationTableName = keyed ? "#stage" : $"[{table}]",
             BulkCopyTimeout = 0,
         };
         foreach (var column in columns) bulk.ColumnMappings.Add(column.Name, column.Name);
 
         await using var select = source.CreateCommand();
-        select.CommandText = $"SELECT {string.Join(", ", columns.Select(c => $"[{c.Name}]"))} FROM [{table}]"
+        select.CommandText = $"SELECT {columnList} FROM [{table}]"
             // A sample whose run was deleted has nothing to point to on SQL Server, where the reference is enforced.
             + (table == "Samples" ? " WHERE RunId IN (SELECT Id FROM Runs)" : "") + ";";
         long copied = 0;
@@ -130,10 +149,9 @@ public static class StoreCopier
             while (await reader.ReadAsync(ct))
             {
                 for (var i = 0; i < columns.Count; i++) values[i] = Convert(reader.GetValue(i), columns[i]);
-                if (keyIndexes.Length > 0 && !seen.Add(string.Join('\u0001', keyIndexes.Select(i => values[i] as string ?? values[i]?.ToString()))))
-                    continue;
                 batch.Rows.Add(values);
                 copied++;
+                if (copied % ProgressEvery == 0) progress?.Invoke($"  {table}: {copied:N0} rows so far ...");
                 if (batch.Rows.Count >= BatchRows)
                 {
                     await bulk.WriteToServerAsync(batch, ct);
@@ -142,7 +160,25 @@ public static class StoreCopier
             }
         }
         if (batch.Rows.Count > 0) await bulk.WriteToServerAsync(batch, ct);
-        return copied;
+        if (!keyed) return copied;
+
+        var keyList = string.Join(", ", key.Select(k => $"[{k}]"));
+        await using var move = target.CreateCommand();
+        move.Transaction = transaction;
+        move.CommandTimeout = 0;
+        move.CommandText = $"""
+            {(hasIdentity ? $"SET IDENTITY_INSERT [{table}] ON;" : "")}
+            INSERT INTO [{table}] ({columnList})
+            SELECT {columnList} FROM (
+                SELECT {columnList}, ROW_NUMBER() OVER (PARTITION BY {keyList} ORDER BY [__Order]) AS [__Rank] FROM #stage
+            ) AS s WHERE [__Rank] = 1;
+            {(hasIdentity ? $"SET IDENTITY_INSERT [{table}] OFF;" : "")}
+            DROP TABLE #stage;
+            """;
+        var kept = await move.ExecuteNonQueryAsync(ct);
+        if (kept < copied)
+            progress?.Invoke($"  {table}: {copied - kept:N0} rows have the same key on SQL Server as an earlier row and were left out.");
+        return kept;
     }
 
     private static Type ClrType(string sqlType) => sqlType switch

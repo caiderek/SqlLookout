@@ -1,4 +1,4 @@
-using Microsoft.Data.Sqlite;
+﻿using Microsoft.Data.Sqlite;
 using SqlLookout.Core;
 using SqlLookout.Service;
 using SqlLookout.Storage;
@@ -95,5 +95,31 @@ public sealed class StoreCopierTests : IAsyncLifetime
         Assert.Contains("already holds", refused.Message);
         Assert.Equal("someone-else", await _db.ScalarAsync("SELECT STRING_AGG(UserName, ',') FROM Users;"));
         Assert.Equal(0, await _db.ScalarAsync("SELECT COUNT(*) FROM Instances;"));
+    }
+
+    [Fact]
+    public async Task Keys_that_SQL_Server_counts_as_the_same_are_copied_once()
+    {
+        await FillSqliteAsync();
+        await using (var raw = new SqliteConnection($"Data Source={File};Pooling=False"))
+        {
+            await raw.OpenAsync();
+            await using var cmd = raw.CreateCommand();
+            // SQL Server ignores trailing spaces, and the usual Chinese collations ignore full / half width; SQLite does not.
+            cmd.CommandText = """
+                INSERT INTO SampleKeys (Instance, Collector, Metric, Subject, HasSubject) VALUES
+                  ('prod', 'files', 'size', 'log', 1), ('prod', 'files', 'size', 'log ', 1),
+                  ('prod', 'files', 'size', 'ABC', 1), ('prod', 'files', 'size', 'ＡＢＣ', 1);
+                INSERT INTO State (Key, Value) VALUES ('mark', 'a'), ('mark ', 'b');
+                """;
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        await StoreCopier.CopyAsync(File, _db.ConnectionString, _protector);
+
+        Assert.Equal(1, await _db.ScalarAsync("SELECT COUNT(*) FROM SampleKeys WHERE Collector = 'files' AND Subject = 'log';"));
+        Assert.Equal(1, await _db.ScalarAsync("SELECT COUNT(*) FROM SampleKeys WHERE Collector = 'files' AND Subject = 'ABC';"));
+        Assert.Equal(1, await _db.ScalarAsync("SELECT COUNT(*) FROM State WHERE [Key] = 'mark';"));
+        Assert.Equal("a", await _db.ScalarAsync("SELECT Value FROM State WHERE [Key] = 'mark';"));
     }
 }
