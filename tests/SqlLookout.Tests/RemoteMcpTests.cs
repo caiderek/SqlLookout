@@ -232,7 +232,7 @@ public sealed class RemoteMcpTests : IAsyncLifetime
         var overview = await CallAsync(client, "get_overview", ("instance", "PROD"));
         Assert.Equal("prod", overview.GetProperty("instance").GetString());
 
-        foreach (var tool in new[] { "get_running_queries", "get_blocking" })
+        foreach (var tool in new[] { "get_running_queries", "get_blocking", "get_job_history", "read_error_log" })
         {
             var live = await client.CallToolAsync(tool, new Dictionary<string, object?> { ["instance"] = "dev" });
             Assert.True(live.IsError);
@@ -241,12 +241,12 @@ public sealed class RemoteMcpTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task The_remote_server_lists_the_eight_read_only_tools()
+    public async Task The_remote_server_lists_the_ten_read_only_tools()
     {
         await using var client = await ConnectAsync(await KeyAsync());
         var tools = await client.ListToolsAsync();
         Assert.Equal(
-            ["check_changes", "get_blocking", "get_database_growth", "get_metric_history", "get_overview", "get_problems", "get_running_queries", "list_instances"],
+            ["check_changes", "get_blocking", "get_database_growth", "get_job_history", "get_metric_history", "get_overview", "get_problems", "get_running_queries", "list_instances", "read_error_log"],
             tools.Select(t => t.Name).Order().ToList());
         Assert.All(tools, t => Assert.True(t.ProtocolTool.Annotations?.ReadOnlyHint == true));
     }
@@ -361,6 +361,41 @@ public sealed class RemoteMcpTests : IAsyncLifetime
             try { await Run(holder, "IF @@TRANCOUNT > 0 ROLLBACK;"); } catch (SqlException) { }
             await Run(admin, $"DROP TABLE IF EXISTS tempdb.dbo.[{table}];");
         }
+    }
+
+    [Fact]
+    public async Task Error_log_tool_finds_a_logged_error_and_rejects_a_bad_log_name_and_different_arguments_are_not_shared_through_the_cache()
+    {
+        await AddInstanceAsync("local");
+        await _web.Live.RefreshAsync();
+        var probe = Guid.NewGuid().ToString("N");
+        await using (var admin = new SqlConnection(SqlServer))
+        {
+            await admin.OpenAsync();
+            await using var cmd = admin.CreateCommand();
+            cmd.CommandText = "RAISERROR('sqllookout mcp probe %s', 16, 1, @p) WITH LOG;";
+            cmd.Parameters.AddWithValue("@p", probe);
+            await Assert.ThrowsAsync<SqlException>(() => cmd.ExecuteNonQueryAsync());
+        }
+
+        await using var client = await ConnectAsync(await KeyAsync());
+        var hit = await CallAsync(client, "read_error_log", ("instance", "local"), ("search", probe));
+        Assert.Equal("sql", hit.GetProperty("log").GetString());
+        Assert.Contains(hit.GetProperty("lines").EnumerateArray(), l => l.GetProperty("text").GetString()!.Contains(probe));
+
+        // Same instance and tool, other arguments, within the 3 seconds the first answer is reused.
+        var other = await CallAsync(client, "read_error_log", ("instance", "local"), ("search", "no-such-" + probe));
+        Assert.Equal(0, other.GetProperty("lines").GetArrayLength());
+
+        var bad = await client.CallToolAsync("read_error_log", new Dictionary<string, object?> { ["instance"] = "local", ["log"] = "security" });
+        Assert.True(bad.IsError);
+
+        var agent = await client.CallToolAsync("read_error_log", new Dictionary<string, object?> { ["instance"] = "local", ["log"] = "agent", ["maxRows"] = 5, ["hours"] = 100000 });
+        if (agent.IsError != true) Assert.True(JsonDocument.Parse(Text(agent)).RootElement.GetProperty("lines").GetArrayLength() <= 5);
+
+        var jobs = await CallAsync(client, "get_job_history", ("instance", "local"), ("job", "no-such-job-" + probe));
+        Assert.Equal(0, jobs.GetProperty("runs").GetArrayLength());
+        Assert.True(jobs.GetProperty("failedOnly").GetBoolean());
     }
 
     [Fact]

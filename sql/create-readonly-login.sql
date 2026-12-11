@@ -76,6 +76,26 @@ END
 GO
 
 /*
+    OPTIONAL, off by default: let the remote MCP tool read_error_log read the SQL Server and Agent error logs.
+    Without it that tool answers "needs sysadmin or EXECUTE on xp_readerrorlog" and everything else keeps working.
+    Error log text can contain data (login names, client addresses, statements in error messages). Remove the comment markers to enable.
+    The failed-login check reads the same log with the same right.
+
+    USE master;
+    GO
+    DECLARE @Name sysname = N'sqllookout';                           -- EDIT: same login name as above
+    DECLARE @sql  nvarchar(max);
+    IF USER_ID(@Name) IS NULL
+    BEGIN
+        SET @sql = N'CREATE USER ' + QUOTENAME(@Name) + N' FOR LOGIN ' + QUOTENAME(@Name) + N';';
+        EXEC (@sql);
+    END
+    SET @sql = N'GRANT EXECUTE ON master.dbo.xp_readerrorlog TO ' + QUOTENAME(@Name) + N';';
+    EXEC (@sql);
+    GO
+*/
+
+/*
     What each permission is for:
       VIEW SERVER STATE         disk space per volume, DBCC SQLPERF(LOGSPACE), waits, memory, blocking, availability group health
       VIEW ANY DEFINITION       database list, state, file sizes
@@ -84,6 +104,9 @@ GO
                                 Plus the two log shipping monitor tables when they exist.
                                 Granted table by table on purpose: SQLAgentReaderRole does not allow reading
                                 these tables directly and would add rights that SqlLookout does not use.
+
+      EXECUTE on xp_readerrorlog  OPTIONAL (commented out above): the MCP tool read_error_log and the failed-login check read the error logs.
+                                (get_job_history needs nothing beyond the msdb SELECT rights above.)
 
     Known limit: on SQL Server before 2016 SP2 the last good CHECKDB time can only be read with DBCC DBINFO,
     which those versions allow only to sysadmin. With this login those databases show "unknown" and raise no alert.

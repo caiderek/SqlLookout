@@ -18,7 +18,8 @@ public sealed class MonitorTools(MonitorQueries queries, IInstanceScopeSource sc
 
     [McpServerTool(Name = "get_problems", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Lists the problems that are open right now (old backups, low disk, full log, offline databases, failed jobs, high CPU, unreachable servers...), " +
-                 "critical first, each with a plain-language detail and the time it started. These are the same problems SqlLookout mails about." + Untrusted)]
+                 "critical first, each with a plain-language detail and the time it started. These are the same problems SqlLookout mails about. " +
+                 "For a failed job, call get_job_history to see the failing step and its error message; for other errors call read_error_log (both only on the remote endpoint)." + Untrusted)]
     public async Task<string> GetProblemsAsync(
         [Description("Only this instance. Leave empty for all instances.")] string? instance = null,
         CancellationToken ct = default) =>

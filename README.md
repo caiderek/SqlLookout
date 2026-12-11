@@ -338,14 +338,25 @@ without access to the data folder.
   counted, so they cannot lock out other people behind the same address. While an address is refused, everything from it
   gets 429, a valid key included, so someone who can send 10 bad keys from your network can block that address for 5
   minutes. A valid key from another address is never limited.
-* The remote endpoint has the six tools above plus two that **connect to the monitored server when called** and need
-  `VIEW SERVER STATE` (the read-only login from `sql/create-readonly-login.sql` has it):
-  `get_running_queries` (queries running now and the 15 costliest cached statements) and `get_blocking` (who blocks whom,
-  including a head blocker that is idle with an open transaction). They run SELECTs only and store nothing. To protect the
+* The remote endpoint has the six tools above plus four that **connect to the monitored server when called**:
+  * `get_running_queries` (queries running now and the 15 costliest cached statements) and `get_blocking` (who blocks whom,
+    including a head blocker that is idle with an open transaction). They need `VIEW SERVER STATE` (the read-only login from
+    `sql/create-readonly-login.sql` has it).
+  * `get_job_history` shows why an Agent job failed: its runs in the last 1 to 720 hours (default 24, newest first, at most 50,
+    failed runs only unless you ask for all) with each step's name, status, SQL error number and severity, and the full error
+    message. Optional job name filter. It needs SELECT on `msdb.dbo.sysjobs` and `msdb.dbo.sysjobhistory`, which the read-only login
+    has. SQL Server Express has no Agent and answers that.
+  * `read_error_log` reads the SQL Server or the SQL Server Agent error log (`log` = `sql` or `agent`, `fileNumber` 0 to 9 for older
+    logs, optional `search` text, `errorsOnly`, the last 1 to 720 hours of the current log (an older file is read whole), at most 1000 lines, newest first). It needs sysadmin or
+    `EXECUTE` on `master.dbo.xp_readerrorlog`; the read-only login does **not** have that by default. The optional, commented-out
+    block in `sql/create-readonly-login.sql` grants it. Without the right the tool says so and the other tools are not affected.
+
+  They run SELECTs and `xp_readerrorlog` reads only and store nothing. To protect the
   monitored server, only one live read per server runs at a time (a second caller is told the server is busy after 2
   seconds), and an answer is reused for 3 seconds, however many keys ask. The costliest statements come from the plan cache
   of the whole SQL Server instance, so they can include statements of databases that are not your concern: a key limited to
-  one server still sees every database on it.
+  one server still sees every database on it. Job messages and error log text can contain data (logins, client addresses,
+  statements) and every key for that server can read them.
 * A key limited to some servers cannot see the others in any tool, and the error for a server it may not see is the same
   as for one that does not exist. Deleted servers disappear from the answers at once.
 * **A key can read monitoring data and the text of running queries, which can contain data.** Give each person or tool its
