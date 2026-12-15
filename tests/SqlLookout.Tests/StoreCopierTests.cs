@@ -117,8 +117,8 @@ public sealed class StoreCopierTests : IAsyncLifetime
 
         await StoreCopier.CopyAsync(File, _db.ConnectionString, _protector);
 
-        Assert.Equal(1, await _db.ScalarAsync("SELECT COUNT(*) FROM SampleKeys WHERE Collector = 'files' AND Subject = 'log';"));
-        Assert.Equal(1, await _db.ScalarAsync("SELECT COUNT(*) FROM SampleKeys WHERE Collector = 'files' AND Subject = 'ABC';"));
+        Assert.Equal(1, await _db.ScalarAsync("SELECT COUNT(*) FROM Series WHERE Collector = 'files' AND Subject = 'log';"));
+        Assert.Equal(1, await _db.ScalarAsync("SELECT COUNT(*) FROM Series WHERE Collector = 'files' AND Subject = 'ABC';"));
         Assert.Equal(1, await _db.ScalarAsync("SELECT COUNT(*) FROM State WHERE [Key] = 'mark';"));
         Assert.Equal("a", await _db.ScalarAsync("SELECT Value FROM State WHERE [Key] = 'mark';"));
     }

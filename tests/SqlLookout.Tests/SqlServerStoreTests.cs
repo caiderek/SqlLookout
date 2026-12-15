@@ -251,7 +251,7 @@ public sealed class SqlServerHistoryStoreTests : SqliteHistoryStoreTests
 
         Assert.Equal(5, removed);
         Assert.Equal(2L, Convert.ToInt64(await _db.ScalarAsync("SELECT COUNT(*) FROM Runs;")));
-        Assert.Equal(2L, Convert.ToInt64(await _db.ScalarAsync("SELECT COUNT(*) FROM Samples;")));
+        Assert.Equal(2L, Convert.ToInt64(await _db.ScalarAsync("SELECT COUNT(*) FROM Points;")));
     }
 
     [Fact]

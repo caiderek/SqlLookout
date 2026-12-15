@@ -14,21 +14,24 @@ namespace SqlLookout.Service;
 public static class StoreCopier
 {
     /// <summary>
-    /// The tables in copy order and, for tables with a unique key, the key columns. The small and keyed tables go first
-    /// and the history last (Samples refer to Runs), so a problem shows within minutes, not after hours of history.
+    /// The tables in copy order (SQLite table, SQL Server table) and, for tables with a unique key, the key columns. The
+    /// small and keyed tables go first and the history last (Samples refer to Runs), so a problem shows within minutes,
+    /// not after hours of history. The SQLite sample keys become Series; the runs and samples go into the version 1 shaped
+    /// tables Runs_v1 and Samples_v1, and the store's own conversion (MigrateBatchAsync) moves them into the current
+    /// tables once the copy is committed.
     /// </summary>
-    private static readonly (string Table, string[] Key)[] Tables =
+    private static readonly (string Table, string Target, string[] Key)[] Tables =
     [
-        ("Users", ["UserName"]),
-        ("Instances", ["Name"]),
-        ("Settings", ["Key"]),
-        ("ApiKeys", []),
-        ("SampleKeys", ["Instance", "Collector", "Metric", "Subject", "HasSubject"]),
-        ("Alerts", ["Key"]),
-        ("State", ["Key"]),
-        ("AlertLog", []),
-        ("Runs", []),
-        ("Samples", []),
+        ("Users", "Users", ["UserName"]),
+        ("Instances", "Instances", ["Name"]),
+        ("Settings", "Settings", ["Key"]),
+        ("ApiKeys", "ApiKeys", []),
+        ("SampleKeys", "Series", ["Instance", "Collector", "Metric", "Subject", "HasSubject"]),
+        ("Alerts", "Alerts", ["Key"]),
+        ("State", "State", ["Key"]),
+        ("AlertLog", "AlertLog", []),
+        ("Runs", "Runs_v1", []),
+        ("Samples", "Samples_v1", []),
     ];
 
     private const long ProgressEvery = 1_000_000;
@@ -45,8 +48,8 @@ public static class StoreCopier
         // The stores create their own tables, so the target gets exactly the schema the program expects.
         await using (var settings = SettingsStore.ForSqlServer(sqlServerConnection, protector))
             await settings.InitializeAsync(ct);
-        await using (var history = new SqlServerHistoryStore(sqlServerConnection))
-            await history.InitializeAsync(ct);
+        await using var history = new SqlServerHistoryStore(sqlServerConnection);
+        await history.InitializeAsync(ct);
 
         var sourceText = new SqliteConnectionStringBuilder { DataSource = sqliteFile, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString();
         await using var source = new SqliteConnection(sourceText);
@@ -54,10 +57,12 @@ public static class StoreCopier
         await using var target = new SqlConnection(sqlServerConnection);
         await target.OpenAsync(ct);
 
-        foreach (var (table, _) in Tables)
+        foreach (var (table, copyTarget, _) in Tables)
         {
+            // The history tables of the target database are the current ones (Runs, Points), not the temporary _v1 copies.
+            var existing = copyTarget switch { "Runs_v1" => "Runs", "Samples_v1" => "Points", _ => copyTarget };
             await using var check = target.CreateCommand();
-            check.CommandText = $"SELECT CASE WHEN EXISTS (SELECT 1 FROM [{table}]) THEN 1 ELSE 0 END;";
+            check.CommandText = $"SELECT CASE WHEN EXISTS (SELECT 1 FROM [{existing}]) THEN 1 ELSE 0 END;";
             if ((int)(await check.ExecuteScalarAsync(ct))! == 1)
                 throw new InvalidOperationException(
                     $"The SQL Server database '{target.Database}' already holds SqlLookout data (table {table}). Copy only into a new, empty database, so nothing there is overwritten or mixed.");
@@ -65,20 +70,26 @@ public static class StoreCopier
 
         var counts = new List<TableCount>();
         await using var transaction = (SqlTransaction)await target.BeginTransactionAsync(ct);
-        foreach (var (table, key) in Tables)
+        await SqlServerHistoryStore.CreateLegacyTablesAsync(target, transaction, ct);
+        foreach (var (table, copyTarget, key) in Tables)
         {
-            var rows = await CopyTableAsync(source, target, transaction, table, key, progress, ct);
+            var rows = await CopyTableAsync(source, target, transaction, table, copyTarget, key, progress, ct);
             counts.Add(new TableCount(table, rows));
             progress?.Invoke($"{table}: {rows:N0} rows");
         }
         await transaction.CommitAsync(ct);
+
+        // The history now sits in the version 1 shaped tables; the store moves it into the current layout, a batch at a time.
+        progress?.Invoke("Converting the history ...");
+        while (await history.MigrateBatchAsync(ct))
+            progress?.Invoke($"  {history.LegacyPointsMoved:N0} readings converted, about {history.LegacyRunsLeft:N0} runs left");
         return counts;
     }
 
     private sealed record TargetColumn(string Name, string Type, int MaxLength);
 
     private static async Task<long> CopyTableAsync(SqliteConnection source, SqlConnection target, SqlTransaction transaction,
-        string table, string[] key, Action<string>? progress, CancellationToken ct)
+        string table, string targetTable, string[] key, Action<string>? progress, CancellationToken ct)
     {
         var sourceColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         await using (var info = source.CreateCommand())
@@ -101,13 +112,15 @@ public static class StoreCopier
                 SELECT COLUMN_NAME, DATA_TYPE, COALESCE(CHARACTER_MAXIMUM_LENGTH, 0) FROM INFORMATION_SCHEMA.COLUMNS
                 WHERE TABLE_NAME = @t AND TABLE_SCHEMA = SCHEMA_NAME() ORDER BY ORDINAL_POSITION;
                 """;
-            info.Parameters.AddWithValue("@t", table);
+            info.Parameters.AddWithValue("@t", targetTable);
             await using (var reader = await info.ExecuteReaderAsync(ct))
                 while (await reader.ReadAsync(ct))
                     if (sourceColumns.Contains(reader.GetString(0)))
                         columns.Add(new TargetColumn(reader.GetString(0), reader.GetString(1), reader.GetInt32(2)));
-            info.CommandText = "SELECT OBJECTPROPERTY(OBJECT_ID(@t), 'TableHasIdentity');";
-            hasIdentity = System.Convert.ToInt32(await info.ExecuteScalarAsync(ct)) == 1;
+            info.CommandText = "SELECT TOP 1 name FROM sys.identity_columns WHERE object_id = OBJECT_ID(@t);";
+            var identityColumn = await info.ExecuteScalarAsync(ct);
+            // An identity column the source has no values for (Series) is left to number itself.
+            hasIdentity = identityColumn is string name && columns.Any(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         }
 
         var batch = new DataTable();
@@ -124,7 +137,7 @@ public static class StoreCopier
             stage.Transaction = transaction;
             stage.CommandText = $"""
                 IF OBJECT_ID('tempdb..#stage') IS NOT NULL DROP TABLE #stage;
-                SELECT TOP 0 {columnList} INTO #stage FROM [{table}] UNION ALL SELECT TOP 0 {columnList} FROM [{table}];
+                SELECT TOP 0 {columnList} INTO #stage FROM [{targetTable}] UNION ALL SELECT TOP 0 {columnList} FROM [{targetTable}];
                 ALTER TABLE #stage ADD [__Order] BIGINT IDENTITY(1, 1) NOT NULL;
                 """;
             await stage.ExecuteNonQueryAsync(ct);
@@ -133,7 +146,7 @@ public static class StoreCopier
         using var bulk = new SqlBulkCopy(target,
             (hasIdentity && !keyed ? SqlBulkCopyOptions.KeepIdentity : 0) | SqlBulkCopyOptions.CheckConstraints, transaction)
         {
-            DestinationTableName = keyed ? "#stage" : $"[{table}]",
+            DestinationTableName = keyed ? "#stage" : $"[{targetTable}]",
             BulkCopyTimeout = 0,
         };
         foreach (var column in columns) bulk.ColumnMappings.Add(column.Name, column.Name);
@@ -167,12 +180,12 @@ public static class StoreCopier
         move.Transaction = transaction;
         move.CommandTimeout = 0;
         move.CommandText = $"""
-            {(hasIdentity ? $"SET IDENTITY_INSERT [{table}] ON;" : "")}
-            INSERT INTO [{table}] ({columnList})
+            {(hasIdentity ? $"SET IDENTITY_INSERT [{targetTable}] ON;" : "")}
+            INSERT INTO [{targetTable}] ({columnList})
             SELECT {columnList} FROM (
                 SELECT {columnList}, ROW_NUMBER() OVER (PARTITION BY {keyList} ORDER BY [__Order]) AS [__Rank] FROM #stage
             ) AS s WHERE [__Rank] = 1;
-            {(hasIdentity ? $"SET IDENTITY_INSERT [{table}] OFF;" : "")}
+            {(hasIdentity ? $"SET IDENTITY_INSERT [{targetTable}] OFF;" : "")}
             DROP TABLE #stage;
             """;
         var kept = await move.ExecuteNonQueryAsync(ct);
@@ -185,6 +198,7 @@ public static class StoreCopier
     {
         "int" => typeof(int),
         "bigint" => typeof(long),
+        "bit" => typeof(bool),
         "float" => typeof(double),
         _ => typeof(string),
     };
@@ -196,6 +210,7 @@ public static class StoreCopier
         {
             case "int": return System.Convert.ToInt32(value, CultureInfo.InvariantCulture);
             case "bigint": return System.Convert.ToInt64(value, CultureInfo.InvariantCulture);
+            case "bit": return System.Convert.ToInt64(value, CultureInfo.InvariantCulture) != 0;
             case "float": return System.Convert.ToDouble(value, CultureInfo.InvariantCulture);
         }
         var text = System.Convert.ToString(value, CultureInfo.InvariantCulture)!;

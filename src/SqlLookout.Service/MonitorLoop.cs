@@ -34,6 +34,7 @@ public sealed class MonitorLoop(Func<SqlLookoutConfig> getConfig, IHistoryStore 
     {
         var workers = new Dictionary<string, Worker>(StringComparer.OrdinalIgnoreCase);
         var alertLoop = Task.Run(() => AlertLoopAsync(ct), ct);
+        var migrationLoop = Task.Run(() => MigrationLoopAsync(ct), ct);
         try
         {
             while (!ct.IsCancellationRequested)
@@ -45,7 +46,7 @@ public sealed class MonitorLoop(Func<SqlLookoutConfig> getConfig, IHistoryStore 
         finally
         {
             foreach (var w in workers.Values) w.Cts.Cancel();
-            try { await Task.WhenAll(workers.Values.Select(w => w.Task).Append(alertLoop)); }
+            try { await Task.WhenAll(workers.Values.Select(w => w.Task).Append(alertLoop).Append(migrationLoop)); }
             catch (OperationCanceledException) { }
             foreach (var w in workers.Values) w.Cts.Dispose();
         }
@@ -159,6 +160,44 @@ public sealed class MonitorLoop(Func<SqlLookoutConfig> getConfig, IHistoryStore 
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex) { log($"{instance.Name}: unexpected {ex.GetType().Name}"); }
             await DelayAsync(Tick, ct);
+        }
+    }
+
+    /// <summary>
+    /// A SQL Server store that was converted from version 1 still holds the old history in the _v1 tables. It is moved one
+    /// short batch at a time, newest first, with a pause after each so collection and the web pages go on; a restart
+    /// continues where it stopped. History older than the retention period is deleted instead of moved.
+    /// </summary>
+    private async Task MigrationLoopAsync(CancellationToken ct)
+    {
+        if (store is not SqlServerHistoryStore sql) return;
+        var lastLog = DateTime.MinValue;
+        var started = false;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                var more = await sql.MigrateBatchAsync(DateTime.UtcNow.AddDays(-getConfig().RetentionDays), ct);
+                var now = DateTime.UtcNow;
+                if (more && !started) { started = true; log("moving the old history into the new tables in the background"); }
+                if (!more)
+                {
+                    if (started) log($"old history moved ({sql.LegacyPointsMoved:N0} readings)");
+                    return;
+                }
+                if (now - lastLog > TimeSpan.FromMinutes(1))
+                {
+                    lastLog = now;
+                    log($"moving old history: {sql.LegacyPointsMoved:N0} readings moved, about {sql.LegacyRunsLeft:N0} runs left");
+                }
+                await DelayAsync(TimeSpan.FromMilliseconds(250), ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (Exception ex)
+            {
+                log($"moving old history: {ex.GetType().Name}: {ex.Message}");
+                await DelayAsync(TimeSpan.FromMinutes(1), ct);
+            }
         }
     }
 
