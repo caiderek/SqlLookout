@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  一鍵把 SqlLookout 裝在已經有其他站台的 IIS 主機上(IIS 只當轉送,SqlLookout 仍是 Windows 服務)。
+  一鍵把 SqlLookout(一般版或 Pro 版,自動判斷)裝在已經有其他站台的 IIS 主機上(IIS 只當轉送,SqlLookout 仍是 Windows 服務)。
 
 .DESCRIPTION
   在 IIS 主機上以系統管理員 PowerShell 執行。會做:
@@ -42,12 +42,16 @@ param(
     [int] $Port = 8443,
     # 公司憑證的指紋(LocalMachine\My 裡)。省略時自動找涵蓋 HostName 的憑證,剛好一張才用。
     [string] $CertThumbprint,
-    [string] $SiteName = 'SqlLookout',
-    [string] $SitePath = 'C:\inetpub\sqllookout',
-    # sqllookout.exe 的位置,預設是這支腳本旁邊或上一層。
+    # Auto:看腳本旁邊是 sqllookout.exe 還是 sqllookout-pro.exe(或這台已裝的服務)決定。
+    [ValidateSet('Auto', 'Standard', 'Pro')] [string] $Edition = 'Auto',
+    # 預設 SqlLookout / SqlLookoutPro。
+    [string] $SiteName,
+    # 預設 C:\inetpub\<站台名稱小寫>。
+    [string] $SitePath,
+    # sqllookout.exe / sqllookout-pro.exe 的位置,預設是這支腳本旁邊或上一層。
     [string] $ExePath,
-    # SqlLookout 的資料資料夾(install 預設值)。
-    [string] $DataDir = 'C:\ProgramData\SqlLookout',
+    # 資料資料夾,預設 C:\ProgramData\SqlLookout 或 C:\ProgramData\SqlLookoutPro(和 install 一樣)。
+    [string] $DataDir,
     # 服務要用網域帳號登入 Windows 驗證的 SQL Server 時才填。
     [string] $Account,
     [string] $PasswordFile
@@ -83,14 +87,41 @@ if ($missing.Count -gt 0) {
 }
 Write-Ok 'URL Rewrite 和 ARR 都在'
 
-if (-not $ExePath) {
-    $ExePath = @((Join-Path $PSScriptRoot 'sqllookout.exe'), (Join-Path (Split-Path $PSScriptRoot) 'sqllookout.exe')) |
-        Where-Object { Test-Path $_ } | Select-Object -First 1
+Write-Step '判斷版本(一般版 / Pro 版)'
+$exeNames = @{ Standard = 'sqllookout.exe'; Pro = 'sqllookout-pro.exe' }
+$serviceNames = @{ Standard = 'SqlLookout'; Pro = 'SqlLookoutPro' }
+if ($ExePath) {
+    if (-not (Test-Path $ExePath)) { Stop-Setup "找不到 $ExePath。" }
+    $detected = if ((Split-Path $ExePath -Leaf) -ieq $exeNames.Pro) { 'Pro' } else { 'Standard' }
+    if ($Edition -eq 'Auto') { $Edition = $detected }
+    elseif ($Edition -ne $detected) { Stop-Setup "-Edition $Edition 和 -ExePath $ExePath 不一致。" }
+} else {
+    $editions = if ($Edition -eq 'Auto') { @('Pro', 'Standard') } else { @($Edition) }
+    $found = foreach ($ed in $editions) {
+        foreach ($folder in $PSScriptRoot, (Split-Path $PSScriptRoot)) {
+            $candidate = Join-Path $folder $exeNames[$ed]
+            if (Test-Path $candidate) { [pscustomobject]@{ Edition = $ed; Exe = $candidate } }
+        }
+    }
+    $found = @($found)
+    if (@($found.Edition | Select-Object -Unique).Count -gt 1) { Stop-Setup '腳本旁邊兩個版本都有,用 -Edition Standard 或 -Edition Pro 指定。' }
+    if ($found.Count -gt 0) { $Edition = $found[0].Edition; $ExePath = $found[0].Exe }
+    elseif ($Edition -eq 'Auto') {
+        # 沒有程式檔時,看這台已經裝了哪一版的服務(例如只想補 IIS 設定)。
+        $installed = @('Pro', 'Standard') | Where-Object { Get-Service $serviceNames[$_] -ErrorAction SilentlyContinue }
+        if (@($installed).Count -ne 1) { Stop-Setup '找不到 sqllookout.exe 或 sqllookout-pro.exe。把腳本放在解壓縮的資料夾裡,或用 -ExePath 指定。' }
+        $Edition = @($installed)[0]
+    }
 }
+$serviceName = $serviceNames[$Edition]
+if (-not $SiteName) { $SiteName = $serviceName }
+if (-not $SitePath) { $SitePath = Join-Path $env:SystemDrive "inetpub\$($SiteName.ToLowerInvariant())" }
+if (-not $DataDir) { $DataDir = Join-Path $env:ProgramData $serviceName }
+Write-Ok "$(if ($Edition -eq 'Pro') { 'Pro 版' } else { '一般版' }):服務 $serviceName,站台 $SiteName"
 
 # ---------------------------------------------------------------- 1. 衝突檢查(不動任何東西)
 Write-Step '檢查和現有站台有沒有衝突'
-$service = Get-CimInstance Win32_Service -Filter "Name='SqlLookout'"
+$service = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
 $listener = Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($listener -and (-not $service -or $listener.OwningProcess -ne $service.ProcessId)) {
     $owner = (Get-Process -Id $listener.OwningProcess -ErrorAction SilentlyContinue).ProcessName
@@ -149,7 +180,7 @@ if ($service) {
     $localOnly = $cmd -match '--listen\s+"?127\.0\.0\.1'
 
     if ($localOnly -and $existingPort -eq "$Port") {
-        if ($service.State -ne 'Running') { Start-Service SqlLookout }
+        if ($service.State -ne 'Running') { Start-Service $serviceName }
         Write-Skip '服務已經裝好,而且只聽本機'
     } elseif (-not $Reinstall) {
         Stop-Setup ("這台已經裝了 SqlLookout,但不是只聽本機的連接埠 ${Port}:`n  $cmd`n" +
@@ -190,7 +221,7 @@ if (-not $service) {
 Write-Step '讓本機信任 SqlLookout 的自簽憑證'
 $cer = Join-Path $DataDir 'cert.cer'
 for ($i = 0; $i -lt 30 -and -not (Test-Path $cer); $i++) { Start-Sleep -Seconds 1 }
-if (-not (Test-Path $cer)) { Stop-Setup "等不到 $cer。確認 SqlLookout 服務有在跑,而且是有 IIS 支援的版本(0.9.x 以後)。" }
+if (-not (Test-Path $cer)) { Stop-Setup "等不到 $cer。確認 $serviceName 服務有在跑,而且是有 IIS 支援的版本。" }
 $selfSigned = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cer)
 if (Test-Path "Cert:\LocalMachine\Root\$($selfSigned.Thumbprint)") {
     Write-Skip '已經信任'
