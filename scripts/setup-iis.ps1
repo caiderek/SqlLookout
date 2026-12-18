@@ -64,6 +64,20 @@ function Write-Step([string] $text) { Write-Host "`n== $text" -ForegroundColor C
 function Write-Ok([string] $text) { Write-Host "   OK  $text" -ForegroundColor Green }
 function Write-Skip([string] $text) { Write-Host "   略過 $text" -ForegroundColor DarkGray }
 function Stop-Setup([string] $text) { Write-Host "`n停止:$text" -ForegroundColor Red; exit 1 }
+# 外部程式(appcmd、curl)固定在它自己的資料夾執行:PowerShell 目前所在的資料夾無效時,用 & 呼叫會報「目錄名稱無效」。
+function Invoke-Native([string] $exe, [string[]] $arguments) {
+    $info = New-Object Diagnostics.ProcessStartInfo $exe
+    $info.Arguments = ($arguments | ForEach-Object { if ($_ -match '[\s"]') { '"' + $_.Replace('"', '\"') + '"' } else { $_ } }) -join ' '
+    $info.WorkingDirectory = Split-Path $exe
+    $info.UseShellExecute = $false; $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
+    try { $proc = [Diagnostics.Process]::Start($info) }
+    catch { return [pscustomobject]@{ Code = -1; Text = $_.Exception.Message } }
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    $out = $proc.StandardOutput.ReadToEnd()
+    $proc.WaitForExit()
+    return [pscustomobject]@{ Code = $proc.ExitCode; Text = ($out + ' ' + $errTask.Result).Trim() }
+}
 
 # ---------------------------------------------------------------- 0. 前置檢查
 Write-Step '檢查系統管理員權限與 IIS'
@@ -80,8 +94,7 @@ Write-Ok 'IIS 已安裝'
 Write-Step '檢查 URL Rewrite 和 Application Request Routing(ARR)'
 $missing = @()
 if (-not (Test-Path (Join-Path $env:windir 'system32\inetsrv\rewrite.dll'))) { $missing += 'URL Rewrite:https://www.iis.net/downloads/microsoft/url-rewrite' }
-& $appcmd list config -section:system.webServer/proxy *> $null
-if ($LASTEXITCODE -ne 0) { $missing += 'ARR:https://www.iis.net/downloads/microsoft/application-request-routing' }
+if ((Invoke-Native $appcmd @('list', 'config', '-section:system.webServer/proxy')).Code -ne 0) { $missing += 'ARR:https://www.iis.net/downloads/microsoft/application-request-routing' }
 if ($missing.Count -gt 0) {
     Stop-Setup ("先從 Microsoft 安裝以下模組,裝完再跑一次:`n  " + ($missing -join "`n  "))
 }
@@ -242,9 +255,7 @@ if (Test-Path "Cert:\LocalMachine\Root\$($selfSigned.Thumbprint)") {
 Write-Step '打開 ARR 轉送、允許 X-Forwarded 標頭(全機設定,不影響沒有轉送規則的站台)'
 # 改全機設定:先用 appcmd,失敗再用 WebAdministration;兩種都失敗就把兩邊的錯誤原文印出來再停(以前錯誤被吞掉,看不出原因)。
 function Invoke-ApphostChange([string] $what, [string[]] $appcmdArgs, [scriptblock] $fallback) {
-    $saved = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    try { $text = ((& $appcmd @appcmdArgs 2>&1 | ForEach-Object { "$_" }) -join ' ').Trim(); $code = $LASTEXITCODE }
-    finally { $ErrorActionPreference = $saved }
+    $r = Invoke-Native $appcmd $appcmdArgs; $code = $r.Code; $text = $r.Text
     if ($code -eq 0) { return }
     try { & $fallback; return }
     catch { $second = $_.Exception.Message }
@@ -325,9 +336,9 @@ if ((Get-Website -Name $SiteName).State -ne 'Started') { Start-Website -Name $Si
 # ---------------------------------------------------------------- 6. 測試
 Write-Step '測試'
 $curl = Join-Path $env:windir 'system32\curl.exe'
-$direct = & $curl -s -o NUL -w '%{http_code}' "https://127.0.0.1:$Port/"
+$direct = (Invoke-Native $curl @('-s', '-o', 'NUL', '-w', '%{http_code}', "https://127.0.0.1:$Port/")).Text
 if ($direct -match '^[23]') { Write-Ok "SqlLookout 本身有回應(HTTP $direct)" } else { Write-Host "   !!  SqlLookout 本身沒有正常回應(HTTP $direct),看服務是否在跑" -ForegroundColor Yellow }
-$viaIis = & $curl -s -o NUL -w '%{http_code}' --resolve "${HostName}:443:127.0.0.1" "https://$HostName/"
+$viaIis = (Invoke-Native $curl @('-s', '-o', 'NUL', '-w', '%{http_code}', '--resolve', "${HostName}:443:127.0.0.1", "https://$HostName/")).Text
 if ($viaIis -match '^[23]') { Write-Ok "經過 IIS 有回應(HTTP $viaIis)" }
 elseif ($viaIis -eq '502') { Write-Host '   !!  IIS 回 502:多半是自簽憑證沒被信任,或 SqlLookout 沒在跑' -ForegroundColor Yellow }
 else { Write-Host "   !!  經過 IIS 的回應是 HTTP $viaIis" -ForegroundColor Yellow }
