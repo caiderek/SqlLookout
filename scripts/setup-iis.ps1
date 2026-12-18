@@ -139,6 +139,14 @@ foreach ($site in Get-Website) {
         if ($b.protocol -eq 'https' -and $b.bindingInformation -like "*:443:$HostName") {
             Stop-Setup "站台 $($site.Name) 已經用了 https://$HostName。換一個主機名稱。"
         }
+        # 沒指定主機名稱的 443 綁定會接所有名稱;新站台用 SNI 綁 $HostName 後,原本用這個名稱連進來的人會被轉到 SqlLookout。
+        # 只在用機器本身名稱時擋:新的 DNS 名稱以前沒人拿來連舊站台,不會搶到。
+        $isMachineName = $HostName -ieq $env:COMPUTERNAME -or $HostName -like "$env:COMPUTERNAME.*"
+        if ($isMachineName -and $b.protocol -eq 'https' -and $b.bindingInformation -match ':443:$' -and $site.State -eq 'Started') {
+            Stop-Setup ("站台 $($site.Name) 在 443 沒指定主機名稱(接所有名稱)。用 $HostName 建 SqlLookout 站台後," +
+                "原本用 https://$HostName/ 連到 $($site.Name) 的人會變成看到 SqlLookout。`n" +
+                "  請 IT 另開一個 DNS 名稱(例如 sqllookout.<公司網域>)指到這台,用那個名稱再跑一次。")
+        }
     }
 }
 Write-Ok "主機名稱 $HostName 沒有被其他站台用"
