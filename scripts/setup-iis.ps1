@@ -232,17 +232,31 @@ if (Test-Path "Cert:\LocalMachine\Root\$($selfSigned.Thumbprint)") {
 
 # ---------------------------------------------------------------- 4. ARR 轉送與標頭
 Write-Step '打開 ARR 轉送、允許 X-Forwarded 標頭(全機設定,不影響沒有轉送規則的站台)'
+# 改全機設定:先用 appcmd,失敗再用 WebAdministration;兩種都失敗就把兩邊的錯誤原文印出來再停(以前錯誤被吞掉,看不出原因)。
+function Invoke-ApphostChange([string] $what, [string[]] $appcmdArgs, [scriptblock] $fallback) {
+    $saved = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { $text = ((& $appcmd @appcmdArgs 2>&1 | ForEach-Object { "$_" }) -join ' ').Trim(); $code = $LASTEXITCODE }
+    finally { $ErrorActionPreference = $saved }
+    if ($code -eq 0) { return }
+    try { & $fallback; return }
+    catch { $second = $_.Exception.Message }
+    Stop-Setup ("${what}失敗。`n  appcmd(代碼 $code):$text`n  WebAdministration:$second`n" +
+        "  常見原因:IIS 管理員或其他程式正開著設定、applicationHost.config 唯讀或被防毒鎖住、這台用了 IIS 共用設定(Shared Configuration)。")
+}
+
 $proxyEnabled = (Get-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Filter 'system.webServer/proxy' -Name enabled).Value
 if ($proxyEnabled) { Write-Skip 'ARR 轉送已經打開' } else {
-    & $appcmd set config -section:system.webServer/proxy /enabled:"True" /commit:apphost | Out-Null
-    if ($LASTEXITCODE -ne 0) { Stop-Setup '打開 ARR 轉送失敗。' }
+    Invoke-ApphostChange '打開 ARR 轉送' @('set', 'config', '-section:system.webServer/proxy', '/enabled:True', '/commit:apphost') {
+        Set-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Filter 'system.webServer/proxy' -Name enabled -Value $true
+    }
     Write-Ok 'ARR 轉送已打開'
 }
 $allowed = @(Get-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Filter 'system.webServer/rewrite/allowedServerVariables' -Name Collection | ForEach-Object { $_.name })
 foreach ($var in 'HTTP_X_FORWARDED_FOR', 'HTTP_X_FORWARDED_PROTO', 'HTTP_X_FORWARDED_HOST') {
     if ($allowed -contains $var) { Write-Skip "$var 已允許"; continue }
-    & $appcmd set config -section:system.webServer/rewrite/allowedServerVariables /+"[name='$var']" /commit:apphost | Out-Null
-    if ($LASTEXITCODE -ne 0) { Stop-Setup "允許 $var 失敗。" }
+    Invoke-ApphostChange "允許 $var " @('set', 'config', '-section:system.webServer/rewrite/allowedServerVariables', "/+[name='$var']", '/commit:apphost') {
+        Add-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Filter 'system.webServer/rewrite/allowedServerVariables' -Name '.' -Value @{ name = $var }
+    }
     Write-Ok "$var 已允許"
 }
 
