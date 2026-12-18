@@ -94,7 +94,7 @@ Write-Ok 'IIS 已安裝'
 Write-Step '檢查 URL Rewrite 和 Application Request Routing(ARR)'
 $missing = @()
 if (-not (Test-Path (Join-Path $env:windir 'system32\inetsrv\rewrite.dll'))) { $missing += 'URL Rewrite:https://www.iis.net/downloads/microsoft/url-rewrite' }
-if ((Invoke-Native $appcmd @('list', 'config', '-section:system.webServer/proxy')).Code -ne 0) { $missing += 'ARR:https://www.iis.net/downloads/microsoft/application-request-routing' }
+if (-not (Test-Path (Join-Path $env:windir 'system32\inetsrv\config\schema\arr_schema.xml'))) { $missing += 'ARR:https://www.iis.net/downloads/microsoft/application-request-routing' }
 if ($missing.Count -gt 0) {
     Stop-Setup ("先從 Microsoft 安裝以下模組,裝完再跑一次:`n  " + ($missing -join "`n  "))
 }
