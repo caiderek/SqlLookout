@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using SqlLookout.Core;
 using SqlLookout.Mcp;
 using SqlLookout.Service;
@@ -24,27 +25,35 @@ public static class SqlLookoutWeb
 {
     public const string Scheme = CookieAuthenticationDefaults.AuthenticationScheme;
     internal const string StampClaim = "sqllookout:stamp";
+    internal const string FormCookie = "sqllookout.form";
 
     public static void AddServices(IServiceCollection services)
     {
         // Pages read each server's problems from here instead of re-running every alert rule per visit.
         services.TryAddSingleton(sp => new StatusCache(sp.GetRequiredService<SqlLookout.Storage.IHistoryStore>()));
+        services.AddHttpContextAccessor(); // SignInCookie reads the request's scheme
         services.AddAntiforgery(o =>
         {
-            o.Cookie.Name = "sqllookout.csrf";
+            // Not Secure, and one name for http and https: this cookie must arrive whatever the front end is. Alone it is
+            // worth nothing; the token in the form has to match it and belongs to the signed-in user.
+            o.Cookie.Name = FormCookie;
             o.Cookie.HttpOnly = true;
-            o.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+            o.Cookie.SecurePolicy = CookieSecurePolicy.None;
             o.Cookie.SameSite = SameSiteMode.Strict;
+            o.Cookie.Path = "/";
         });
         services.AddAuthentication(Scheme).AddCookie(o =>
         {
-            o.Cookie.Name = "sqllookout.auth";
-            o.Cookie.HttpOnly = true;
-            o.Cookie.SecurePolicy = CookieSecurePolicy.Always;
-            o.Cookie.SameSite = SameSiteMode.Strict;
+            o.Cookie = new SignInCookie();
             o.LoginPath = "/login";
             o.ExpireTimeSpan = TimeSpan.FromHours(8);
             o.SlidingExpiration = true;
+            // A path without scheme and host, so it stays right when the proxy reports either of them wrongly.
+            o.Events.OnRedirectToLogin = context =>
+            {
+                context.Response.Redirect(context.Options.LoginPath + QueryString.Create(context.Options.ReturnUrlParameter, context.Request.Path + context.Request.QueryString));
+                return Task.CompletedTask;
+            };
             // Every request checks the cookie's session stamp against the account's current one, so signing out
             // or changing the password ends all older sessions on the server side, not only in the browser.
             o.Events.OnValidatePrincipal = async context =>
@@ -88,6 +97,7 @@ public static class SqlLookoutWeb
         {
             ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost,
         });
+        app.Use(BrowserScheme.Use);
         app.Use(SecurityHeaders);
         app.Use(LogSlowRequests);
         // /mcp is judged by its bearer key alone and answers in English; everything else is the signed-in web interface.
@@ -135,7 +145,7 @@ public static class SqlLookoutWeb
         h["Content-Security-Policy"] = "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
         h["X-Content-Type-Options"] = "nosniff";
         h["X-Frame-Options"] = "DENY";
-        h["Referrer-Policy"] = "no-referrer";
+        h["Referrer-Policy"] = "same-origin"; // "no-referrer" also blanks Origin on our own forms, which BrowserScheme needs
         h["Cache-Control"] = "no-store";
         return next(ctx);
     }
@@ -149,16 +159,37 @@ public static class SqlLookoutWeb
             {
                 await ctx.RequestServices.GetRequiredService<IAntiforgery>().ValidateRequestAsync(ctx);
             }
-            catch (AntiforgeryValidationException)
+            catch (AntiforgeryValidationException ex)
             {
-                ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
-                ctx.Response.ContentType = "text/plain; charset=utf-8";
-                await ctx.Response.WriteAsync("This form has expired or did not come from this site. Go back, reload the page and try again.");
+                await RefuseForm(ctx, ex);
                 return;
             }
         }
         await next(ctx);
     }
+
+    /// <summary>Says why a form was refused, in the page and in the log, so the cause does not have to be guessed.</summary>
+    private static async Task RefuseForm(HttpContext ctx, AntiforgeryValidationException ex)
+    {
+        var cookieArrived = ctx.Request.Cookies.ContainsKey(FormCookie);
+        var details = $"SqlLookout Standard {Version}, {ctx.Request.Method} {ctx.Request.Path}, {ctx.Request.Scheme}://{ctx.Request.Host}, " +
+            $"cookie {(cookieArrived ? "received" : "missing")}, origin {(ctx.Request.Headers.Origin is [{ Length: > 0 } origin, ..] ? origin : "not sent")}";
+        ctx.RequestServices.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>().CreateLogger("RefusedForm")
+            .LogWarning("{Details}: {Reason}", details, ex.Message);
+        var reason = cookieArrived
+            ? Loc.T("This form has expired or did not come from this site. Open the page again and retry.")
+            : Loc.T("Your browser did not send back the cookie this site gave it. Allow cookies for this site, or open the page again if it was left open for a long time.");
+        await ShowAnonymous(Loc.T("The form was not accepted"), $"""
+            <div class="card narrow">
+              <h1>{H.E(Loc.T("The form was not accepted"))}</h1>
+              {H.Notice(reason)}
+              <p><a href="/">{H.E(Loc.T("Open the page again"))}</a></p>
+              <p class="muted">{H.E(details)}</p>
+            </div>
+            """, StatusCodes.Status400BadRequest).ExecuteAsync(ctx);
+    }
+
+    private static readonly string Version = typeof(SqlLookoutWeb).Assembly.GetName().Version?.ToString(3) ?? "?";
 
     // ---- helpers shared by the page files ----
 

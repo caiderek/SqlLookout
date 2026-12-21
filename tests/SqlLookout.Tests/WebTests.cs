@@ -140,13 +140,13 @@ public class WebTests : IAsyncLifetime
     public async Task Logout_makes_a_copied_cookie_useless()
     {
         await _web.SignInAsAdminAsync();
-        var copy = _web.Cookie("sqllookout.auth")!;
+        var copy = _web.Cookie("__Host-sqllookout.auth")!;
         Assert.Equal(HttpStatusCode.OK, (await _web.GetAsync("/instances")).Status);
 
         await _web.PostAsync("/", "/logout");
 
         _web.ForgetCookies();
-        _web.SetCookie("sqllookout.auth", copy);      // an attacker who saved the cookie before the user signed out
+        _web.SetCookie("__Host-sqllookout.auth", copy);      // an attacker who saved the cookie before the user signed out
         var replay = await _web.GetAsync("/instances");
         Assert.Equal(HttpStatusCode.Redirect, replay.Status);
         Assert.StartsWith("/login", WebFixture.Location(replay.Response));
@@ -156,7 +156,7 @@ public class WebTests : IAsyncLifetime
     public async Task Password_change_ends_other_sessions_and_keeps_the_current_one()
     {
         await _web.SignInAsAdminAsync();
-        var otherBrowser = _web.Cookie("sqllookout.auth")!;
+        var otherBrowser = _web.Cookie("__Host-sqllookout.auth")!;
 
         _web.ForgetCookies();
         await _web.PostAsync("/login", "/login", ("username", "admin"), ("password", "a-long-enough-password"));
@@ -168,7 +168,7 @@ public class WebTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, (await _web.GetAsync("/instances")).Status);          // this browser stays signed in
 
         _web.ForgetCookies();
-        _web.SetCookie("sqllookout.auth", otherBrowser);
+        _web.SetCookie("__Host-sqllookout.auth", otherBrowser);
         var stale = await _web.GetAsync("/instances");
         Assert.Equal(HttpStatusCode.Redirect, stale.Status);
     }

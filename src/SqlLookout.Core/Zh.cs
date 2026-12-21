@@ -135,6 +135,10 @@ public static class Zh
         ["'{0}' is not a time like 08:00."] = "「{0}」不是正確的時間格式(例如 08:00)。",
 
         // ---- sign-in and first-time setup
+        ["The form was not accepted"] = "這次送出沒有被接受",
+        ["This form has expired or did not come from this site. Open the page again and retry."] = "這個表單已過期,或不是從本站送出的。請重新開啟頁面再試一次。",
+        ["Your browser did not send back the cookie this site gave it. Allow cookies for this site, or open the page again if it was left open for a long time."] = "瀏覽器沒有把本站的 cookie 送回來。請允許本站使用 cookie;如果頁面放了很久,重新開啟再試一次。",
+        ["Open the page again"] = "重新開啟頁面",
         ["Wrong user name or password, or the account is locked for 5 minutes after too many failed attempts."] = "使用者名稱或密碼錯誤,或帳號因連續失敗太多次而鎖定 5 分鐘。",
         ["The two passwords are not the same."] = "兩次輸入的密碼不一致。",
         ["Sign in"] = "登入",
