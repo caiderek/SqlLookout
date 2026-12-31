@@ -136,7 +136,8 @@ public static class SqlLookoutWeb
         await next(ctx);
     }
 
-    internal const string ThemeCookie = "sqllookout.theme";
+    // Not the old name "sqllookout.theme": that cookie was Secure, and an http page may not replace a Secure cookie.
+    internal const string ThemeCookie = "sqllookout-web.theme";
 
     private static Task SecurityHeaders(HttpContext ctx, RequestDelegate next)
     {

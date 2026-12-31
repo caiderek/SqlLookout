@@ -31,6 +31,7 @@ public sealed class SqliteHistoryStore : IHistoryStore
     }
 
     private readonly bool _readOnly;
+    private readonly string _dataSource;
 
     // Which (instance, collector, metric, subject) combinations exist. Kept in its own small table so "the newest value
     // of everything" does not have to scan every stored sample to find the combinations.
@@ -44,8 +45,11 @@ public sealed class SqliteHistoryStore : IHistoryStore
     public SqliteHistoryStore(string dataSource, bool readOnly = false)
     {
         _readOnly = readOnly;
+        _dataSource = dataSource;
         _connection = new SqliteConnection(readOnly ? $"Data Source={dataSource};Mode=ReadOnly" : $"Data Source={dataSource}");
     }
+
+    public HistoryLocation Location => new(null, null, _dataSource == ":memory:" ? _dataSource : Path.GetFullPath(_dataSource));
 
     public async Task InitializeAsync(CancellationToken ct = default)
     {

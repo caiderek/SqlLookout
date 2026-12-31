@@ -102,6 +102,9 @@ public static class AlertRules
                     break;
 
                 case "job_running_min" when !disabledRules.Contains(RuleJobs) && m.Value is { } running:
+                    // A job that was disabled, renamed or deleted gets no "not running" reading, so its last one would stay
+                    // for good. Only a reading of the newest agent_jobs run says that the job is running.
+                    if (latest.Any(x => x.Collector == s.Collector && x.CollectedUtc > s.CollectedUtc)) break;
                     var avg = latest.FirstOrDefault(x => x.Sample.Metric == "job_avg_duration_min" && x.Sample.Subject == m.Subject)?.Sample.Value;
                     if (avg is > 0 && running >= t.JobRunningMinMinutes && running > avg * t.JobRunningMultiplier)
                         findings.Add(new(Key(instance, "jobslow", subject), instance, Severity.Warning,

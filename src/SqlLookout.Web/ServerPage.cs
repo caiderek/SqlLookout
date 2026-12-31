@@ -336,7 +336,9 @@ internal static class ServerPage
 
     internal static List<JobRow> JobRows(InstanceStatus s)
     {
-        var running = s.Latest.Where(x => x.Sample.Metric == "job_running_min").ToDictionary(x => x.Sample.Subject ?? "", x => x.Sample.Value, StringComparer.OrdinalIgnoreCase);
+        // Only the newest check says what is running; a job disabled while it ran keeps its last reading for good.
+        var newest = s.Latest.Where(x => x.Collector == "agent_jobs").Select(x => x.CollectedUtc).DefaultIfEmpty().Max();
+        var running = s.Latest.Where(x => x.Sample.Metric == "job_running_min" && x.CollectedUtc >= newest).ToDictionary(x => x.Sample.Subject ?? "", x => x.Sample.Value, StringComparer.OrdinalIgnoreCase);
         var avg = s.Latest.Where(x => x.Sample.Metric == "job_avg_duration_min").ToDictionary(x => x.Sample.Subject ?? "", x => x.Sample.Value, StringComparer.OrdinalIgnoreCase);
         return s.Latest.Where(x => x.Sample.Metric == "job_last_outcome")
             .Select(x => x.Sample)

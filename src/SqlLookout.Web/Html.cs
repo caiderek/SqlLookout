@@ -31,14 +31,14 @@ internal static class H
         return $"""<a href="{href}"{(on ? " class=\"on\" aria-current=\"page\"" : "")}>{E(label)}</a>""";
     }
 
-    /// <summary>One small button that cycles Auto, Light, Dark; it shows the current choice.</summary>
+    /// <summary>One small button that cycles Auto, Dark, Light; it shows the current choice. Dark comes first: on most PCs Auto already is light, so Light would change nothing.</summary>
     public static string ThemeForm(string token, string returnPath)
     {
         var (next, label) = Theme switch
         {
-            "light" => ("dark", Loc.T("Theme: {0}", Loc.T("Light"))),
-            "dark" => ("auto", Loc.T("Theme: {0}", Loc.T("Dark"))),
-            _ => ("light", Loc.T("Theme: {0}", Loc.T("Auto"))),
+            "light" => ("auto", Loc.T("Theme: {0}", Loc.T("Light"))),
+            "dark" => ("light", Loc.T("Theme: {0}", Loc.T("Dark"))),
+            _ => ("dark", Loc.T("Theme: {0}", Loc.T("Auto"))),
         };
         return $"""<form method="post" action="/theme" class="inline">{Token(token)}<input type="hidden" name="theme" value="{next}"><input type="hidden" name="returnUrl" value="{E(returnPath)}"><button class="link">{E(label)}</button></form>""";
     }
@@ -202,7 +202,7 @@ internal static class Css
         * { box-sizing: border-box; }
         body { margin:0; background:var(--bg); color:var(--text); font:15px/1.55 system-ui, -apple-system, "Segoe UI", "Microsoft JhengHei", sans-serif; }
         header { background:var(--card); border-bottom:1px solid var(--line); box-shadow:var(--shadow); }
-        .bar { max-width:1140px; margin:0 auto; padding:10px 20px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+        .bar { padding:10px 20px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
         .brand { font-weight:700; color:var(--text); text-decoration:none; font-size:17px; margin-right:10px; }
         .brand::before { content:""; display:inline-block; width:11px; height:11px; border-radius:3px; background:var(--accent); margin-right:8px; }
         nav { display:flex; gap:4px; }
@@ -212,7 +212,7 @@ internal static class Css
         a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:underline; }
         .grow { flex:1; } .who { color:var(--muted); font-size:13px; }
         header form.inline { margin-left:6px; } header button.link { color:var(--muted); font-size:13px; } header button.link:hover { color:var(--accent); }
-        main { max-width:1140px; margin:0 auto; padding:24px 20px 60px; }
+        main { padding:24px 20px 60px; }
         h1 { font-size:24px; font-weight:650; margin:4px 0 16px; letter-spacing:-.01em; } h2 { font-size:17px; margin:26px 0 10px; } h3 { font-size:12px; margin:18px 0 8px; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; }
         .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 20px; margin:0 0 18px; box-shadow:var(--shadow); }
         table { width:100%; border-collapse:collapse; font-size:14px; }
@@ -280,7 +280,7 @@ internal static class Css
         * { box-sizing: border-box; }
         body { margin:0; background:var(--bg); color:var(--text); font:16px/1.8 system-ui, -apple-system, "Segoe UI", "Microsoft JhengHei", sans-serif; letter-spacing:.03em; text-wrap:pretty; }
         header { background:var(--card); border-bottom:1px solid var(--line); }
-        .bar { max-width:1200px; margin:0 auto; padding:8px 16px; display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+        .bar { padding:8px 16px; display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
         .brand { font-weight:600; color:var(--accent); text-decoration:none; font-size:15px; letter-spacing:.12em; text-transform:uppercase; margin-right:8px; }
         .brand:hover { text-decoration:none; }
         nav { display:flex; gap:16px; }
@@ -291,7 +291,7 @@ internal static class Css
         a:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
         .grow { flex:1; } .who { color:var(--muted); }
         header form.inline { margin-left:0; } header button.link { color:var(--muted); } header button.link:hover { color:var(--accent); }
-        main { max-width:1200px; margin:0 auto; padding:20px 16px 64px; }
+        main { padding:20px 16px 64px; }
         h1 { font-size:17px; font-weight:600; margin:4px 0 12px; letter-spacing:.08em; text-transform:uppercase; }
         h2 { font-size:14px; font-weight:600; margin:28px 0 8px; letter-spacing:.1em; text-transform:uppercase; color:var(--muted); }
         h3 { font-size:13px; margin:16px 0 6px; color:var(--muted); letter-spacing:.06em; }

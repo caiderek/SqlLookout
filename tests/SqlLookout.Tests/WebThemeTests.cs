@@ -15,18 +15,18 @@ public class WebThemeTests : IAsyncLifetime
     public async Task DisposeAsync() => await _web.DisposeAsync();
 
     [Fact]
-    public async Task Default_is_auto_which_follows_the_browser_and_the_button_offers_light_next()
+    public async Task Default_is_auto_which_follows_the_browser_and_the_button_offers_dark_next()
     {
         var home = (await _web.GetAsync("/")).Body;
 
         Assert.DoesNotContain("data-theme", home);
         Assert.Contains("<meta name=\"color-scheme\" content=\"light dark\">", home);
         Assert.Contains("Theme: Auto", home);
-        Assert.Contains("name=\"theme\" value=\"light\"", home);
+        Assert.Contains("name=\"theme\" value=\"dark\"", home);
     }
 
     [Fact]
-    public async Task The_button_cycles_light_then_dark_then_back_to_auto_and_the_choice_is_remembered()
+    public async Task The_button_cycles_dark_then_light_then_back_to_auto_and_the_choice_is_remembered()
     {
         var light = await _web.PostAsync("/", "/theme", ("theme", "light"), ("returnUrl", "/instances"));
         Assert.Equal(HttpStatusCode.Redirect, light.Status);
@@ -35,18 +35,27 @@ public class WebThemeTests : IAsyncLifetime
         Assert.Contains("<html lang=\"en\" data-theme=\"light\">", page);
         Assert.Contains("<meta name=\"color-scheme\" content=\"light\">", page);
         Assert.Contains("Theme: Light", page);
-        Assert.Contains("name=\"theme\" value=\"dark\"", page);
+        Assert.Contains("name=\"theme\" value=\"auto\"", page);
 
         await _web.PostAsync("/", "/theme", ("theme", "dark"), ("returnUrl", "/"));
         var dark = (await _web.GetAsync("/")).Body;
         Assert.Contains("data-theme=\"dark\"", dark);
         Assert.Contains("Theme: Dark", dark);
-        Assert.Contains("name=\"theme\" value=\"auto\"", dark);
+        Assert.Contains("name=\"theme\" value=\"light\"", dark);
 
         await _web.PostAsync("/", "/theme", ("theme", "auto"), ("returnUrl", "/"));
         var auto = (await _web.GetAsync("/")).Body;
         Assert.DoesNotContain("data-theme", auto);
-        Assert.Null(_web.Cookie("sqllookout.theme"));
+        Assert.Null(_web.Cookie("sqllookout-web.theme"));
+    }
+
+    [Fact]
+    public async Task The_choice_is_kept_on_http_pages_too_so_its_cookie_is_not_secure()
+    {
+        var r = await _web.PostAsync("/", "/theme", ("theme", "dark"), ("returnUrl", "/"));
+
+        var cookie = Assert.Single(r.Response.Headers.GetValues("Set-Cookie"), c => c.StartsWith("sqllookout-web.theme=dark", StringComparison.Ordinal));
+        Assert.DoesNotContain("secure", cookie, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -58,7 +67,7 @@ public class WebThemeTests : IAsyncLifetime
         var home = (await _web.GetAsync("/")).Body;
         Assert.DoesNotContain("data-theme", home);
         Assert.DoesNotContain("<script>x()", home);
-        Assert.Null(_web.Cookie("sqllookout.theme"));                       // nothing unknown is stored either
+        Assert.Null(_web.Cookie("sqllookout-web.theme"));                       // nothing unknown is stored either
     }
 
     [Fact]
@@ -69,6 +78,15 @@ public class WebThemeTests : IAsyncLifetime
         Assert.Contains(":root { --bg:#f4f6fa;", css);
         Assert.Contains("@media (prefers-color-scheme: dark) { :root:not([data-theme=\"light\"]) { --bg:#11141a;", css);
         Assert.Contains(":root[data-theme=\"dark\"] { --bg:#11141a;", css);
+    }
+
+    [Fact]
+    public async Task The_page_uses_the_whole_window_width()
+    {
+        var css = (await _web.GetAsync("/app.css")).Body;
+
+        Assert.Matches(@"(?m)^\s*main \{", css);
+        Assert.DoesNotMatch(@"(?m)^\s*(main|\.bar) \{[^}]*max-width", css);
     }
 
     [Fact]

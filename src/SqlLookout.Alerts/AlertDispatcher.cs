@@ -90,11 +90,16 @@ public sealed class AlertDispatcher(IHistoryStore store, IAlertSender sender, Ti
                 // Recorded without a mail, so it shows as a problem. The notification time is kept: once mail is turned
                 // back on, a problem nobody was told about goes out as new.
                 var seen = active.GetValueOrDefault(f.Key);
-                if (seen is null || seen.Severity != f.Severity.ToString() || seen.Title != f.Title)
+                if (seen is null || seen.Severity != f.Severity.ToString() || seen.Title != f.Title || seen.Detail != f.Detail)
                     await store.UpsertAlertAsync(new AlertRecord(f.Key, f.Instance, f.Severity.ToString(), f.Title, f.Detail,
                         seen?.FirstUtc ?? nowUtc, seen?.LastNotifiedUtc ?? MailChoices.NeverMailed, null), ct);
                 continue;
             }
+
+            // The recorded text follows the latest reading ("running 480 min", not the 63 of the first mail), also while no mail
+            // is due. Severity and notification time stay as mailed, so this never causes or delays a mail.
+            if (active.TryGetValue(f.Key, out var recorded) && (recorded.Title != f.Title || recorded.Detail != f.Detail))
+                await store.UpsertAlertAsync(recorded with { Title = f.Title, Detail = f.Detail }, ct);
 
             if ((isQuiet || warningsInSummaryOnly) && f.Severity == Severity.Warning) continue;
             if (Held(f)) continue;

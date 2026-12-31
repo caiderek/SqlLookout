@@ -40,6 +40,15 @@ public sealed class SqlServerHistoryStore : IHistoryStore
     /// <summary>Create the tables and indexes with page compression. Falls back to none when the server does not offer it; false forces that.</summary>
     public bool Compression { get; init; } = true;
 
+    public HistoryLocation Location
+    {
+        get
+        {
+            var parts = new SqlConnectionStringBuilder(_connectionString);
+            return new(parts.DataSource, parts.InitialCatalog, null);
+        }
+    }
+
     /// <param name="readOnly">Nothing is created or changed and every write method throws. Used by the MCP server.</param>
     public SqlServerHistoryStore(string connectionString, bool readOnly = false)
     {

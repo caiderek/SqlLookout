@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Routing;
 using SqlLookout.Alerts;
 using SqlLookout.Core;
 using SqlLookout.Service;
+using SqlLookout.Storage;
 
 namespace SqlLookout.Web;
 
@@ -123,17 +124,17 @@ internal static partial class SettingsPages
 
     public static void Map(WebApplication app)
     {
-        app.MapGet("/settings", async (HttpContext ctx, SettingsStore store, string? msg) =>
+        app.MapGet("/settings", async (HttpContext ctx, SettingsStore store, IHistoryStore history, string? msg) =>
         {
             var alerts = await store.GetAlertSettingsAsync(ctx.RequestAborted);
             var global = await store.GetGlobalAsync(ctx.RequestAborted);
             var hasPassword = await store.HasSmtpPasswordAsync(ctx.RequestAborted);
             var hasTeams = await store.HasTeamsUrlAsync(ctx.RequestAborted);
             var notice = msg == "saved" ? H.Notice(Loc.T("Settings saved. They apply immediately."), "ok") : "";
-            return SqlLookoutWeb.Show(ctx, Loc.T("Settings"), Render(ctx, alerts, global, hasPassword, hasTeams, notice));
+            return SqlLookoutWeb.Show(ctx, Loc.T("Settings"), Render(ctx, alerts, global, history.Location, hasPassword, hasTeams, notice));
         });
 
-        app.MapPost("/settings", async (HttpContext ctx, SettingsStore store, LiveConfig live, DiagnosticLog diag) =>
+        app.MapPost("/settings", async (HttpContext ctx, SettingsStore store, IHistoryStore history, LiveConfig live, DiagnosticLog diag) =>
         {
             var form = await ctx.Request.ReadFormAsync(ctx.RequestAborted);
             AlertSettings alerts;
@@ -151,7 +152,7 @@ internal static partial class SettingsPages
                 var currentGlobal = await store.GetGlobalAsync(ctx.RequestAborted);
                 var hasPassword = await store.HasSmtpPasswordAsync(ctx.RequestAborted);
                 var hasTeams = await store.HasTeamsUrlAsync(ctx.RequestAborted);
-                return SqlLookoutWeb.Show(ctx, Loc.T("Settings"), Render(ctx, current, currentGlobal, hasPassword, hasTeams, H.Notice(ex.Message)), status: 400);
+                return SqlLookoutWeb.Show(ctx, Loc.T("Settings"), Render(ctx, current, currentGlobal, history.Location, hasPassword, hasTeams, H.Notice(ex.Message)), status: 400);
             }
             await live.RefreshAsync(ctx.RequestAborted);
             diag.Enabled = global.DiagnosticLog;
@@ -174,7 +175,8 @@ internal static partial class SettingsPages
             return Results.Redirect(SqlLookoutWeb.SafeReturnUrl(form["returnUrl"].ToString()));
         });
 
-        // The theme button in every page header: Auto (no cookie), Light or Dark, remembered by this browser only.
+        // The theme button in every page header: Auto (no cookie), Dark or Light, remembered by this browser only.
+        // Not Secure: a browser on an http page throws a Secure cookie away, and the button then did nothing. It holds no secret.
         app.MapPost("/theme", async (HttpContext ctx) =>
         {
             var form = await ctx.Request.ReadFormAsync(ctx.RequestAborted);
@@ -182,7 +184,7 @@ internal static partial class SettingsPages
             if (H.Themes.Contains(theme))
                 ctx.Response.Cookies.Append(SqlLookoutWeb.ThemeCookie, theme, new CookieOptions
                 {
-                    HttpOnly = true, Secure = true, SameSite = SameSiteMode.Lax, MaxAge = TimeSpan.FromDays(365), Path = "/",
+                    HttpOnly = true, Secure = false, SameSite = SameSiteMode.Lax, MaxAge = TimeSpan.FromDays(365), Path = "/",
                 });
             else
                 ctx.Response.Cookies.Delete(SqlLookoutWeb.ThemeCookie, new CookieOptions { Path = "/" });
@@ -276,7 +278,7 @@ internal static partial class SettingsPages
         </form>
         """;
 
-    private static string Render(HttpContext ctx, AlertSettings a, GlobalSettings g, bool hasSmtpPassword, bool hasTeamsUrl, string notice)
+    private static string Render(HttpContext ctx, AlertSettings a, GlobalSettings g, HistoryLocation location, bool hasSmtpPassword, bool hasTeamsUrl, string notice)
     {
         var email = a.Email;
         var sb = new StringBuilder();
@@ -382,6 +384,7 @@ internal static partial class SettingsPages
                   {H.Field(Loc.T("Keep history for (days)"), "retention", g.RetentionDays.ToString(CultureInfo.InvariantCulture), "number", Loc.T("Older measurements are deleted once a day."), extra: "min=\"1\" max=\"3650\"")}
                 </div>
               </div>
+              {Location(location)}
             </section>
             <div class="actions"><button type="submit">{H.E(Loc.T("Save settings"))}</button></div>
             </form>
@@ -390,6 +393,16 @@ internal static partial class SettingsPages
             <p><a href="/settings/mcp">{H.E(Loc.T("MCP access keys"))}</a> <span class="muted small">{H.E(Loc.T("Let an AI assistant on another computer read SqlLookout over https."))}</span></p>
             """);
         return sb.ToString();
+    }
+
+    /// <summary>Where the history is kept, to read only: the store is opened at start, so a page cannot move it.</summary>
+    private static string Location(HistoryLocation at)
+    {
+        static string Row(string label, string value) => $"<tr><th>{H.E(label)}</th><td>{H.E(value)}</td></tr>";
+        var rows = at.File is { } file
+            ? Row(Loc.T("Kind"), Loc.T("SQLite file")) + Row(Loc.T("File"), file)
+            : Row(Loc.T("Kind"), "SQL Server") + Row(Loc.T("Server"), at.Server ?? "") + Row(Loc.T("Database"), at.Database ?? "");
+        return $"<h3>{H.E(Loc.T("Where the history is kept"))}</h3><table>{rows}</table><p class=\"muted small\">{H.E(Loc.T("Chosen when SqlLookout was set up. It cannot be changed on this page."))}</p>";
     }
 
     /// <summary>The system database switch only narrows the backup rule, so its mail follows that rule.</summary>

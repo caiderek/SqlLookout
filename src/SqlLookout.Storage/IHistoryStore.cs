@@ -11,12 +11,17 @@ public sealed record AlertRecord(
     string Key, string Instance, string Severity, string Title, string Detail,
     DateTime FirstUtc, DateTime LastNotifiedUtc, DateTime? ResolvedUtc);
 
+/// <summary>Where a store keeps its data, for showing to people: a SQL Server database, or a file. Never holds a login or a password.</summary>
+public sealed record HistoryLocation(string? Server, string? Database, string? File);
+
 /// <summary>
 /// The only way collectors, alerts, the dashboard and MCP touch history. All times are UTC.
 /// Date functions, auto-increment and upsert syntax stay inside implementations so other backends can follow.
 /// </summary>
 public interface IHistoryStore : IAsyncDisposable
 {
+    HistoryLocation Location { get; }
+
     Task InitializeAsync(CancellationToken ct = default);
 
     /// <summary>Stores one collector run: a run row (status, duration) plus its samples, atomically.</summary>

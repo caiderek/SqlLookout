@@ -422,4 +422,51 @@ public sealed class AlertDispatcherTests : IAsyncLifetime
         Assert.DoesNotContain("claude-cli://", _sender.Sent[0].Body);
         Assert.DoesNotContain("Claude Code", _sender.Sent[0].Body);
     }
+
+    private static Finding Slow(int minutes, string key = "srv|jobslow|Nightly") =>
+        new(key, "srv", Severity.Warning, "Agent job Nightly is running long", $"Running {minutes} min");
+
+    [Theory]
+    [InlineData("plain")]
+    [InlineData("quiet")]
+    [InlineData("summary only")]
+    [InlineData("digest")]
+    [InlineData("muted")]
+    [InlineData("not mailed")]
+    public async Task The_recorded_text_follows_the_latest_reading_without_another_mail(string mode)
+    {
+        AlertDispatcher Make(QuietHours? quiet = null, bool summary = false, DigestSchedule? digest = null, IReadOnlySet<string>? noMail = null) =>
+            new(_store, _sender, TimeSpan.FromHours(24), quiet, default, summary, digest, noMailRules: noMail);
+        var noMail = mode == "not mailed" ? new HashSet<string> { AlertRules.RuleJobs } : null;
+        await Make(noMail: noMail).DispatchAsync([Slow(63)], Srv, T0, Noon);
+        var before = Assert.Single(await _store.GetActiveAlertsAsync());
+        Assert.Equal("Running 63 min", before.Detail);
+        var mails = _sender.Sent.Count;
+        Assert.Equal(mode == "not mailed" ? 0 : 1, mails);
+
+        var digest = mode == "digest" ? new DigestSchedule(TimeSpan.Zero, TimeSpan.FromHours(24)) : null;
+        if (digest is not null) await _store.SetStateAsync("digest.last_slot", digest.SlotAt(T0.AddHours(7).ToLocalTime()).ToString("o"));
+        if (mode == "muted") await AlertMutes.SetAsync(_store, Slow(63), MuteKind.Acknowledged, null, T0);
+        var d = Make(mode == "quiet" ? new QuietHours(TimeSpan.FromHours(11), TimeSpan.FromHours(13)) : null, mode == "summary only", digest, noMail);
+        await d.DispatchAsync([Slow(480)], Srv, T0.AddHours(7), Noon);
+
+        var after = Assert.Single(await _store.GetActiveAlertsAsync());
+        Assert.Equal(before with { Detail = "Running 480 min" }, after);
+        Assert.Equal("Running 480 min", Assert.Single(await _store.GetAlertLogAsync(T0.AddDays(-1), null)).Detail);
+        Assert.Equal(mails, _sender.Sent.Count);
+    }
+
+    [Fact]
+    public async Task Refreshing_the_text_neither_hides_an_escalation_nor_moves_the_reminder()
+    {
+        var d = Dispatcher();
+        await d.DispatchAsync([Slow(63), F("a", Severity.Warning)], Srv, T0, Noon);
+        await d.DispatchAsync([Slow(180), F("a", Severity.Critical) with { Detail = "worse" }], Srv, T0.AddHours(2), Noon);
+        Assert.Equal(2, _sender.Sent.Count);
+        Assert.Contains("worse", _sender.Sent[1].Body);
+
+        await d.DispatchAsync([Slow(303), F("a", Severity.Critical) with { Detail = "worse" }], Srv, T0.AddHours(4), Noon);
+        Assert.Equal(3, _sender.Sent.Count);
+        Assert.Contains("Running 303 min", _sender.Sent[2].Body);
+    }
 }

@@ -343,4 +343,16 @@ public class AlertRulesTests
         var q = new QuietHours(TimeSpan.Parse(start), TimeSpan.Parse(end));
         Assert.Equal(quiet, q.Contains(TimeSpan.Parse(at)));
     }
+
+    [Fact]
+    public void A_running_reading_left_over_from_an_older_check_does_not_keep_a_job_running()
+    {
+        var t = new DateTime(2026, 12, 31, 1, 0, 0, DateTimeKind.Utc);
+        StoredSample At(DateTime when, string metric, string job, double value) => new("srv", "agent_jobs", when, new Sample(metric, job, value));
+        bool Slow(DateTime newest) => AlertRules.Evaluate("srv",
+            [At(t, "job_running_min", "Nightly", 63), At(t, "job_avg_duration_min", "Nightly", 10), At(newest, "job_last_outcome", "Other", 1)],
+            new AlertThresholds(), new HashSet<string>()).Any(f => f.Key.Contains("|jobslow|"));
+        Assert.True(Slow(t));
+        Assert.False(Slow(t.AddMinutes(5)));       // disabled or deleted since: the newest check no longer reports it
+    }
 }
